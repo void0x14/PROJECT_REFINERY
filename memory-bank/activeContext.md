@@ -1,35 +1,40 @@
 # THE REFINERY - Active Context
 
 ## Current Focus
-v1.2.0 complete with architecture optimizations.
+v2.0.0 - Bulletproof Architecture Complete.
 
-## Recent Changes
-- **v1.2.0**: Architecture optimization
-  - RefineryConfig dataclass
-  - Pre-flight dependency checks
-  - Phase 0 DB/disk sync
-  - Batch DB operations
-  - Coarse size filter
-  - Structured logging
+## Key v2.0 Features
+- **WAL Mode:** `PRAGMA journal_mode=WAL` for better concurrency
+- **Batch Commit:** Every 50 updates (configurable)
+- **Strict pHash:** Index-to-index comparison, AVERAGE distance < 10
+- **Dry-Run Default:** `--no-dry-run` required to enable real operations
+- **Dynamic Workers:** `os.cpu_count()` or 4
+- **PROCESSING_ERROR Status:** For partial failures
 
 ## Usage
 ```bash
 .\venv\Scripts\activate
+
+# Dry-run mode (safe, default)
 python the_refinery.py --path "D:\Videos"
+
+# LIVE mode (actually deletes/moves files)
+python the_refinery.py --path "D:\Videos" --no-dry-run
+
+# With logging
 python the_refinery.py --path "D:\Videos" --log refinery.log
 ```
 
-## Tunable Parameters (RefineryConfig)
+## Configuration (RefineryConfig)
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| phash_threshold | 5 | Hamming distance for visual match |
-| duration_tolerance | 1.0 | Seconds tolerance |
-| max_workers | 4 | Thread pool size |
-| ffmpeg_timeout | 30 | Seconds before timeout |
-| db_batch_size | 50 | Batch commit size |
-| size_tolerance_ratio | 0.3 | Skip pHash if size diff > 30% |
+| phash_threshold | 10 | Average Hamming distance for match |
+| duration_tolerance | 1.0 | Seconds tolerance for fuzzy match |
+| batch_size | 50 | Commit every N updates |
+| dry_run | True | Safety mode (no file ops) |
+| max_workers | auto | CPU count or 4 |
 
-## Output Folders
+## Output
 - `__TRASH_BIN__/` - Visual duplicates
 - `__QUARANTINE__/` - Corrupt files
-- `Organized/` - Sorted by resolution
+- `Organized/` - By resolution
