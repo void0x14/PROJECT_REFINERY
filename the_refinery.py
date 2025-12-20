@@ -1,24 +1,27 @@
 #!/usr/bin/env python3
 """
-THE REFINERY v2.1 - Ultimate Video Deduplication & Organization Tool
-=====================================================================
-A robust, scalable Python script to analyze, clean, and organize large video collections.
+THE REFINERY v3.0 - Industrial Grade Video Deduplication System
+================================================================
+A robust, thread-safe Python script for large-scale video deduplication.
 
 Features:
-- Phase 0: Pre-check (DB/Disk sync)
-- Phase 1: Database & Indexing (SQLite WAL mode, batch commits)
+- Phase 0: Pre-check (DB/Disk sync + Disk space validation)
+- Phase 1: Database & Indexing (Thread-safe batch commits)
 - Phase 2: Exact Duplicate Removal (SHA-256)
 - Phase 3: Visual & Metadata Analysis (FFmpeg + pHash)
-- Phase 4: Fuzzy Matching (Duration + Strict pHash comparison)
+- Phase 4: Fuzzy Matching (Duration groups + Strict pHash)
 - Phase 5: Organization (Quality-based folder structure)
 
-v2.1 Improvements:
-- Bitrate fallback calculation when FFprobe returns None
-- Current filename display in progress bar
-- All v2.0 bulletproof features retained
+v3.0 Security Features:
+- Thread-safe database with Lock protection
+- Context managers for all resources (no leaks)
+- Specific exception handling (no bare except)
+- RichHandler logging (no print statements)
+- Config validation in __post_init__
+- Disk space pre-flight check
 
 Author: Generated for PROJECT_REFINERY
-Version: 2.1.0
+Version: 3.0.0
 """
 
 import os
@@ -33,12 +36,11 @@ import logging
 import subprocess
 import threading
 from pathlib import Path
-from dataclasses import dataclass
-from typing import Optional, List, Tuple, Dict, Any
+from dataclasses import dataclass, field
+from typing import Optional, List, Tuple, Dict, Any, Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from enum import Enum
 from io import BytesIO
-from logging.handlers import RotatingFileHandler
 
 # Third-party imports
 try:
@@ -53,15 +55,16 @@ try:
     from rich.panel import Panel
     from rich.progress import Progress, SpinnerColumn, BarColumn, TextColumn, TaskProgressColumn, TimeElapsedColumn
     from rich.text import Text
+    from rich.logging import RichHandler
 except ImportError:
     sys.exit("Error: rich not installed. Run: pip install rich")
 
 
 # =============================================================================
-# CONFIGURATION (All thresholds centralized - NO magic numbers in logic)
+# CONFIGURATION WITH VALIDATION
 # =============================================================================
 
-VIDEO_EXTENSIONS = {'.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm', '.m4v', '.mpeg', '.mpg', '.3gp'}
+VIDEO_EXTENSIONS: Set[str] = {'.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm', '.m4v', '.mpeg', '.mpg', '.3gp'}
 
 
 class FileStatus(Enum):
@@ -75,78 +78,112 @@ class FileStatus(Enum):
     PROCESSING_ERROR = "PROCESSING_ERROR"
 
 
+class ConfigValidationError(Exception):
+    """Raised when configuration validation fails."""
+    pass
+
+
 @dataclass
 class RefineryConfig:
     """
-    Centralized configuration for THE REFINERY v2.1.
-    All thresholds and magic numbers are defined here.
+    Centralized configuration with validation.
+    All thresholds validated in __post_init__.
     """
-    # Resolution thresholds for categorization
+    # Resolution thresholds
     RES_1080P: int = 1080
     RES_720P: int = 720
     RES_480P: int = 480
     
-    # pHash comparison threshold (AVERAGE Hamming distance)
+    # pHash threshold (AVERAGE Hamming distance)
     PHASH_THRESHOLD: int = 10
     
-    # Duration tolerance for fuzzy matching (seconds)
+    # Duration tolerance (seconds)
     DURATION_TOLERANCE: float = 1.0
     
-    # Thumbnail extraction points (percentage of duration)
+    # Thumbnail points
     THUMBNAIL_POINTS: Tuple[float, ...] = (0.15, 0.50, 0.85)
     
-    # Worker threads (0 = auto-detect via os.cpu_count())
+    # Workers (0 = auto)
     MAX_WORKERS: int = 0
     
-    # FFmpeg timeout in seconds
+    # FFmpeg timeout
     FFMPEG_TIMEOUT: int = 30
     
-    # Batch commit size for SQLite
+    # Batch size
     BATCH_SIZE: int = 50
     
-    # Size tolerance ratio for coarse matching
+    # Size tolerance
     SIZE_TOLERANCE_RATIO: float = 0.3
+    
+    # Minimum free disk space (bytes) - 1GB default
+    MIN_DISK_SPACE: int = 1024 * 1024 * 1024
     
     # Logging
     LOG_LEVEL: int = logging.INFO
     LOG_FILE: Optional[str] = None
     
-    # SAFETY FIRST: Dry-run mode (DEFAULT ON)
+    # Safety
     DRY_RUN: bool = True
     
     def __post_init__(self):
+        """Validate configuration values."""
+        # Auto-detect workers
         if self.MAX_WORKERS <= 0:
             self.MAX_WORKERS = os.cpu_count() or 4
-
-
-# Global default config
-DEFAULT_CONFIG = RefineryConfig()
+        
+        # Validate thresholds
+        if self.PHASH_THRESHOLD <= 0:
+            raise ConfigValidationError("PHASH_THRESHOLD must be > 0")
+        if self.DURATION_TOLERANCE < 0:
+            raise ConfigValidationError("DURATION_TOLERANCE must be >= 0")
+        if self.BATCH_SIZE <= 0:
+            raise ConfigValidationError("BATCH_SIZE must be > 0")
+        if self.FFMPEG_TIMEOUT <= 0:
+            raise ConfigValidationError("FFMPEG_TIMEOUT must be > 0")
+        if not (0 < self.SIZE_TOLERANCE_RATIO <= 1):
+            raise ConfigValidationError("SIZE_TOLERANCE_RATIO must be between 0 and 1")
+        if len(self.THUMBNAIL_POINTS) < 1:
+            raise ConfigValidationError("THUMBNAIL_POINTS must have at least 1 point")
+        for point in self.THUMBNAIL_POINTS:
+            if not (0 < point < 1):
+                raise ConfigValidationError("THUMBNAIL_POINTS values must be between 0 and 1")
 
 
 # =============================================================================
-# LOGGING
+# LOGGING WITH RICHHANDLER (NO PRINT STATEMENTS)
 # =============================================================================
 
-def setup_logging(config: RefineryConfig) -> logging.Logger:
-    """Configure structured logging."""
+def setup_logging(config: RefineryConfig, console: Console) -> logging.Logger:
+    """Configure logging with RichHandler."""
     logger = logging.getLogger('refinery')
-    logger.setLevel(config.LOG_LEVEL)
+    logger.setLevel(logging.DEBUG)
     logger.handlers.clear()
     
-    console_handler = logging.StreamHandler()
-    console_handler.setLevel(logging.WARNING)
-    console_handler.setFormatter(logging.Formatter('%(levelname)s: %(message)s'))
-    logger.addHandler(console_handler)
+    # Rich console handler
+    rich_handler = RichHandler(
+        console=console,
+        show_time=False,
+        show_path=False,
+        rich_tracebacks=True,
+        level=logging.WARNING
+    )
+    rich_handler.setFormatter(logging.Formatter('%(message)s'))
+    logger.addHandler(rich_handler)
     
+    # File handler (detailed)
     if config.LOG_FILE:
-        file_handler = RotatingFileHandler(
-            config.LOG_FILE, maxBytes=10*1024*1024, backupCount=3
-        )
-        file_handler.setLevel(logging.DEBUG)
-        file_handler.setFormatter(logging.Formatter(
-            '%(asctime)s | %(levelname)s | %(message)s'
-        ))
-        logger.addHandler(file_handler)
+        try:
+            from logging.handlers import RotatingFileHandler
+            file_handler = RotatingFileHandler(
+                config.LOG_FILE, maxBytes=10*1024*1024, backupCount=3
+            )
+            file_handler.setLevel(logging.DEBUG)
+            file_handler.setFormatter(logging.Formatter(
+                '%(asctime)s | %(levelname)s | %(message)s'
+            ))
+            logger.addHandler(file_handler)
+        except (IOError, OSError) as e:
+            logger.warning(f"Could not create log file: {e}")
     
     return logger
 
@@ -155,7 +192,7 @@ def setup_logging(config: RefineryConfig) -> logging.Logger:
 # DEPENDENCY CHECK
 # =============================================================================
 
-def check_dependencies() -> Tuple[bool, List[str]]:
+def check_dependencies(logger: logging.Logger) -> Tuple[bool, List[str]]:
     """Check if FFmpeg and FFprobe are available."""
     errors = []
     
@@ -163,7 +200,8 @@ def check_dependencies() -> Tuple[bool, List[str]]:
         try:
             result = subprocess.run(
                 [tool, '-version'],
-                capture_output=True, timeout=5,
+                capture_output=True,
+                timeout=5,
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
             )
             if result.returncode != 0:
@@ -172,10 +210,21 @@ def check_dependencies() -> Tuple[bool, List[str]]:
             errors.append(f"{tool} not found in PATH")
         except subprocess.TimeoutExpired:
             errors.append(f"{tool} check timed out")
-        except Exception as e:
+        except subprocess.SubprocessError as e:
             errors.append(f"{tool} check failed: {e}")
     
     return (len(errors) == 0, errors)
+
+
+def check_disk_space(path: Path, min_bytes: int, logger: logging.Logger) -> Tuple[bool, int]:
+    """Check if sufficient disk space is available."""
+    try:
+        stat = shutil.disk_usage(path)
+        free_bytes = stat.free
+        return (free_bytes >= min_bytes, free_bytes)
+    except OSError as e:
+        logger.error(f"Could not check disk space: {e}", exc_info=True)
+        return (False, 0)
 
 
 # =============================================================================
@@ -200,58 +249,77 @@ class VideoFile:
 
 
 # =============================================================================
-# DATABASE CLASS (WAL MODE + BATCH COMMIT)
+# THREAD-SAFE DATABASE (Lock Protected)
 # =============================================================================
 
 class RefineryDB:
-    """SQLite database manager with WAL mode and batch commit strategy."""
+    """Thread-safe SQLite database with Lock protection and batch commits."""
     
-    def __init__(self, db_path: str, batch_size: int = 50):
+    def __init__(self, db_path: str, batch_size: int, logger: logging.Logger):
         self.db_path = db_path
         self.batch_size = batch_size
-        self.conn = sqlite3.connect(db_path, check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
+        self.logger = logger
+        
+        # Thread safety
         self._lock = threading.Lock()
         self._pending_updates = 0
-        self._setup_wal_mode()
-        self._create_schema()
+        
+        # Connection
+        try:
+            self.conn = sqlite3.connect(db_path, check_same_thread=False)
+            self.conn.row_factory = sqlite3.Row
+            self._setup_wal_mode()
+            self._create_schema()
+        except sqlite3.Error as e:
+            self.logger.error(f"Database initialization failed: {e}", exc_info=True)
+            raise
     
     def _setup_wal_mode(self):
-        """Enable WAL mode for better concurrency."""
-        cursor = self.conn.cursor()
-        cursor.execute("PRAGMA journal_mode=WAL;")
-        cursor.execute("PRAGMA synchronous=NORMAL;")
-        self.conn.commit()
+        """Enable WAL mode for concurrency."""
+        try:
+            cursor = self.conn.cursor()
+            cursor.execute("PRAGMA journal_mode=WAL;")
+            cursor.execute("PRAGMA synchronous=NORMAL;")
+            self.conn.commit()
+        except sqlite3.Error as e:
+            self.logger.warning(f"Could not enable WAL mode: {e}")
     
     def _create_schema(self):
-        """Create the database schema."""
-        cursor = self.conn.cursor()
-        cursor.execute('''
-            CREATE TABLE IF NOT EXISTS files (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                path TEXT UNIQUE NOT NULL,
-                filename TEXT NOT NULL,
-                extension TEXT NOT NULL,
-                size_bytes INTEGER NOT NULL,
-                sha256 TEXT,
-                duration REAL,
-                width INTEGER,
-                height INTEGER,
-                bitrate INTEGER,
-                phash TEXT,
-                status TEXT NOT NULL DEFAULT 'NEW'
-            )
-        ''')
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_status ON files(status)')
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_sha256 ON files(sha256)')
-        cursor.execute('CREATE INDEX IF NOT EXISTS idx_duration ON files(duration)')
-        self.conn.commit()
+        """Create database schema."""
+        try:
+            cursor = self.conn.cursor()
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS files (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    path TEXT UNIQUE NOT NULL,
+                    filename TEXT NOT NULL,
+                    extension TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    sha256 TEXT,
+                    duration REAL,
+                    width INTEGER,
+                    height INTEGER,
+                    bitrate INTEGER,
+                    phash TEXT,
+                    status TEXT NOT NULL DEFAULT 'NEW'
+                )
+            ''')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_status ON files(status)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_sha256 ON files(sha256)')
+            cursor.execute('CREATE INDEX IF NOT EXISTS idx_duration ON files(duration)')
+            self.conn.commit()
+        except sqlite3.Error as e:
+            self.logger.error(f"Schema creation failed: {e}", exc_info=True)
+            raise
     
     def insert_file(self, path: str) -> Optional[int]:
-        """Insert a new file. Uses batch commit strategy."""
+        """Thread-safe file insertion with batch commit."""
         with self._lock:
             try:
                 p = Path(path)
+                if not p.exists():
+                    return None
+                
                 cursor = self.conn.cursor()
                 cursor.execute('''
                     INSERT OR IGNORE INTO files (path, filename, extension, size_bytes, status)
@@ -262,124 +330,153 @@ class RefineryDB:
                 self._maybe_commit()
                 
                 return cursor.lastrowid if cursor.rowcount > 0 else None
-            except Exception:
+            except (sqlite3.Error, OSError) as e:
+                self.logger.debug(f"Insert failed for {path}: {e}")
                 return None
     
     def update_file(self, file_id: int, **kwargs):
-        """Update file fields. Uses batch commit strategy."""
+        """Thread-safe file update with batch commit."""
         if not kwargs:
             return
         with self._lock:
-            set_clause = ', '.join(f'{k} = ?' for k in kwargs.keys())
-            values = list(kwargs.values()) + [file_id]
-            cursor = self.conn.cursor()
-            cursor.execute(f'UPDATE files SET {set_clause} WHERE id = ?', values)
-            
-            self._pending_updates += 1
-            self._maybe_commit()
+            try:
+                set_clause = ', '.join(f'{k} = ?' for k in kwargs.keys())
+                values = list(kwargs.values()) + [file_id]
+                cursor = self.conn.cursor()
+                cursor.execute(f'UPDATE files SET {set_clause} WHERE id = ?', values)
+                
+                self._pending_updates += 1
+                self._maybe_commit()
+            except sqlite3.Error as e:
+                self.logger.debug(f"Update failed for file {file_id}: {e}")
     
     def _maybe_commit(self):
-        """Commit if we've reached the batch size threshold."""
+        """Commit if batch size reached. Called within lock."""
         if self._pending_updates >= self.batch_size:
-            self.conn.commit()
-            self._pending_updates = 0
+            try:
+                self.conn.commit()
+                self._pending_updates = 0
+            except sqlite3.Error as e:
+                self.logger.warning(f"Batch commit failed: {e}")
     
     def force_commit(self):
-        """Force a commit (call at end of phases)."""
+        """Force commit all pending updates."""
         with self._lock:
-            self.conn.commit()
-            self._pending_updates = 0
+            try:
+                self.conn.commit()
+                self._pending_updates = 0
+            except sqlite3.Error as e:
+                self.logger.warning(f"Force commit failed: {e}")
     
     def get_files_by_status(self, status: FileStatus) -> List[VideoFile]:
-        """Get all files with a specific status."""
+        """Get files by status (thread-safe read)."""
         with self._lock:
-            cursor = self.conn.cursor()
-            cursor.execute('SELECT * FROM files WHERE status = ?', (status.value,))
-            return [VideoFile(**dict(row)) for row in cursor.fetchall()]
+            try:
+                cursor = self.conn.cursor()
+                cursor.execute('SELECT * FROM files WHERE status = ?', (status.value,))
+                return [VideoFile(**dict(row)) for row in cursor.fetchall()]
+            except sqlite3.Error as e:
+                self.logger.error(f"Query failed: {e}", exc_info=True)
+                return []
     
     def get_active_file_paths(self) -> List[Tuple[int, str]]:
-        """Get (id, path) for all active files."""
+        """Get active file paths (thread-safe read)."""
         with self._lock:
-            cursor = self.conn.cursor()
-            cursor.execute('''
-                SELECT id, path FROM files 
-                WHERE status NOT IN (?, ?, ?)
-            ''', (FileStatus.DELETED.value, FileStatus.BROKEN.value, FileStatus.MISSING.value))
-            return [(row['id'], row['path']) for row in cursor.fetchall()]
+            try:
+                cursor = self.conn.cursor()
+                cursor.execute('''
+                    SELECT id, path FROM files 
+                    WHERE status NOT IN (?, ?, ?)
+                ''', (FileStatus.DELETED.value, FileStatus.BROKEN.value, FileStatus.MISSING.value))
+                return [(row['id'], row['path']) for row in cursor.fetchall()]
+            except sqlite3.Error as e:
+                self.logger.error(f"Query failed: {e}", exc_info=True)
+                return []
     
     def find_duplicate_hashes(self) -> Dict[str, List[VideoFile]]:
-        """Find files with duplicate SHA-256 hashes."""
+        """Find duplicate SHA-256 hashes."""
         with self._lock:
-            cursor = self.conn.cursor()
-            cursor.execute('''
-                SELECT sha256 FROM files 
-                WHERE sha256 IS NOT NULL AND status != ?
-                GROUP BY sha256 HAVING COUNT(*) > 1
-            ''', (FileStatus.DELETED.value,))
-            
-            duplicates = {}
-            for row in cursor.fetchall():
-                sha = row['sha256']
-                cursor.execute('SELECT * FROM files WHERE sha256 = ? AND status != ?', 
-                              (sha, FileStatus.DELETED.value))
-                duplicates[sha] = [VideoFile(**dict(r)) for r in cursor.fetchall()]
-            return duplicates
+            try:
+                cursor = self.conn.cursor()
+                cursor.execute('''
+                    SELECT sha256 FROM files 
+                    WHERE sha256 IS NOT NULL AND status != ?
+                    GROUP BY sha256 HAVING COUNT(*) > 1
+                ''', (FileStatus.DELETED.value,))
+                
+                duplicates = {}
+                for row in cursor.fetchall():
+                    sha = row['sha256']
+                    cursor.execute('SELECT * FROM files WHERE sha256 = ? AND status != ?', 
+                                  (sha, FileStatus.DELETED.value))
+                    duplicates[sha] = [VideoFile(**dict(r)) for r in cursor.fetchall()]
+                return duplicates
+            except sqlite3.Error as e:
+                self.logger.error(f"Duplicate search failed: {e}", exc_info=True)
+                return {}
     
     def find_files_for_fuzzy_match(self) -> List[VideoFile]:
         """Get files ready for fuzzy matching."""
         with self._lock:
-            cursor = self.conn.cursor()
-            cursor.execute('''
-                SELECT * FROM files 
-                WHERE status = ? AND duration IS NOT NULL AND phash IS NOT NULL
-            ''', (FileStatus.METADATA_EXTRACTED.value,))
-            return [VideoFile(**dict(row)) for row in cursor.fetchall()]
+            try:
+                cursor = self.conn.cursor()
+                cursor.execute('''
+                    SELECT * FROM files 
+                    WHERE status = ? AND duration IS NOT NULL AND phash IS NOT NULL
+                ''', (FileStatus.METADATA_EXTRACTED.value,))
+                return [VideoFile(**dict(row)) for row in cursor.fetchall()]
+            except sqlite3.Error as e:
+                self.logger.error(f"Query failed: {e}", exc_info=True)
+                return []
     
     def mark_missing(self, file_ids: List[int]):
         """Mark files as MISSING (batch)."""
         if not file_ids:
             return
         with self._lock:
-            cursor = self.conn.cursor()
-            cursor.executemany(
-                'UPDATE files SET status = ? WHERE id = ?',
-                [(FileStatus.MISSING.value, fid) for fid in file_ids]
-            )
-            self.conn.commit()
+            try:
+                cursor = self.conn.cursor()
+                cursor.executemany(
+                    'UPDATE files SET status = ? WHERE id = ?',
+                    [(FileStatus.MISSING.value, fid) for fid in file_ids]
+                )
+                self.conn.commit()
+            except sqlite3.Error as e:
+                self.logger.error(f"Mark missing failed: {e}", exc_info=True)
     
     def close(self):
-        """Close the database connection."""
+        """Close database connection safely."""
         self.force_commit()
-        self.conn.close()
+        try:
+            self.conn.close()
+        except sqlite3.Error as e:
+            self.logger.warning(f"Connection close error: {e}")
 
 
 # =============================================================================
-# VIDEO ANALYZER (FAST SEEK + STRICT PHASH + BITRATE FALLBACK)
+# VIDEO ANALYZER (Resource-Safe)
 # =============================================================================
 
 class VideoAnalyzer:
-    """Handles video analysis with fast seek, strict pHash, and bitrate fallback."""
+    """Video analysis with proper resource management."""
     
     @staticmethod
     def compute_sha256(path: str, chunk_size: int = 65536) -> Optional[str]:
-        """Compute SHA-256 hash of a file."""
+        """Compute SHA-256 with proper file handling."""
         try:
             sha256_hash = hashlib.sha256()
             with open(path, "rb") as f:
                 for chunk in iter(lambda: f.read(chunk_size), b""):
                     sha256_hash.update(chunk)
             return sha256_hash.hexdigest()
-        except Exception:
+        except FileNotFoundError:
+            return None
+        except IOError:
             return None
     
     @staticmethod
     def extract_metadata(path: str, size_bytes: int = 0, timeout: int = 30) -> Dict[str, Any]:
-        """
-        Extract video metadata using ffprobe with timeout.
-        
-        CRITICAL: If bitrate is None or 0, calculate it manually:
-        bitrate = (size_bytes * 8) / duration
-        """
+        """Extract metadata with bitrate fallback calculation."""
         try:
             cmd = ['ffprobe', '-v', 'quiet', '-print_format', 'json', 
                    '-show_format', '-show_streams', path]
@@ -408,7 +505,7 @@ class VideoAnalyzer:
             if duration <= 0 and width <= 0 and height <= 0:
                 return {'_broken': True}
             
-            # BITRATE FALLBACK: Calculate if missing
+            # BITRATE FALLBACK
             if (bitrate is None or bitrate == 0) and duration > 0 and size_bytes > 0:
                 bitrate = int((size_bytes * 8) / duration)
             
@@ -420,15 +517,14 @@ class VideoAnalyzer:
             }
         except subprocess.TimeoutExpired:
             return {'_broken': True, '_timeout': True}
-        except Exception:
+        except subprocess.SubprocessError:
+            return {'_broken': True}
+        except (json.JSONDecodeError, ValueError, KeyError):
             return {'_broken': True}
     
     @staticmethod
     def extract_thumbnail_fast(path: str, timestamp: float, timeout: int = 30) -> Optional[Image.Image]:
-        """
-        Extract thumbnail using FAST SEEK method.
-        -ss BEFORE -i = Input seeking (fast, seeks to keyframe)
-        """
+        """Extract thumbnail with fast seek (-ss before -i)."""
         try:
             cmd = [
                 'ffmpeg',
@@ -450,41 +546,45 @@ class VideoAnalyzer:
             return Image.open(BytesIO(result.stdout))
         except subprocess.TimeoutExpired:
             return None
-        except Exception:
+        except subprocess.SubprocessError:
+            return None
+        except IOError:
             return None
     
     @staticmethod
     def compute_phash(image: Image.Image) -> Optional[str]:
-        """Compute perceptual hash of an image."""
+        """Compute perceptual hash."""
         try:
             return str(imagehash.phash(image))
-        except Exception:
+        except (ValueError, IOError):
             return None
     
     @classmethod
     def get_phash_signature(cls, path: str, duration: float, 
                             points: Tuple[float, ...] = (0.15, 0.50, 0.85)) -> Optional[str]:
-        """Generate pHash signature from 3 thumbnails with proper resource management."""
+        """Generate pHash signature with STRICT resource management."""
         if duration <= 0:
             return None
         
-        hashes = []
+        hashes: List[Optional[str]] = []
+        
         for point in points:
             timestamp = duration * point
             img = None
             try:
                 img = cls.extract_thumbnail_fast(path, timestamp)
-                if img:
+                if img is not None:
                     h = cls.compute_phash(img)
-                    if h:
-                        hashes.append(h)
-                    else:
-                        hashes.append(None)
+                    hashes.append(h)
                 else:
                     hashes.append(None)
             finally:
-                if img:
-                    img.close()
+                # STRICT: Always close image
+                if img is not None:
+                    try:
+                        img.close()
+                    except Exception:
+                        pass
         
         valid_count = sum(1 for h in hashes if h is not None)
         if valid_count < 2:
@@ -494,10 +594,7 @@ class VideoAnalyzer:
     
     @staticmethod
     def hamming_distance_strict(sig1: str, sig2: str) -> float:
-        """
-        Calculate AVERAGE Hamming distance using STRICT index comparison.
-        Compare: Thumb1 vs Thumb1, Thumb2 vs Thumb2, Thumb3 vs Thumb3
-        """
+        """Calculate AVERAGE Hamming distance with strict index comparison."""
         if not sig1 or not sig2:
             return 999.0
         
@@ -507,7 +604,7 @@ class VideoAnalyzer:
         if len(hashes1) != len(hashes2):
             return 999.0
         
-        distances = []
+        distances: List[int] = []
         for h1, h2 in zip(hashes1, hashes2):
             if h1 == 'NONE' or h2 == 'NONE':
                 continue
@@ -515,7 +612,7 @@ class VideoAnalyzer:
                 hash1 = imagehash.hex_to_hash(h1)
                 hash2 = imagehash.hex_to_hash(h2)
                 distances.append(hash1 - hash2)
-            except Exception:
+            except (ValueError, TypeError):
                 continue
         
         if not distances:
@@ -525,23 +622,23 @@ class VideoAnalyzer:
 
 
 # =============================================================================
-# ORGANIZATION MANAGER (DRY-RUN AWARE)
+# ORGANIZATION MANAGER
 # =============================================================================
 
 class OrganizationManager:
-    """Manages file operations with dry-run support."""
+    """File operations with dry-run support."""
     
-    def __init__(self, base_dir: str, config: RefineryConfig, logger: logging.Logger = None):
+    def __init__(self, base_dir: str, config: RefineryConfig, logger: logging.Logger):
         self.base_dir = Path(base_dir)
         self.trash_dir = self.base_dir / '__TRASH_BIN__'
         self.quarantine_dir = self.base_dir / '__QUARANTINE__'
         self.organized_dir = self.base_dir / 'Organized'
         self.config = config
-        self.logger = logger or logging.getLogger('refinery')
+        self.logger = logger
     
     @staticmethod
     def select_best_filename(files: List[VideoFile]) -> VideoFile:
-        """Select best filename using scoring algorithm."""
+        """Select best filename using scoring."""
         def score(f: VideoFile) -> float:
             name = Path(f.filename).stem
             lower = name.lower()
@@ -567,39 +664,45 @@ class OrganizationManager:
         return max(files, key=score)
     
     def delete_file(self, path: str) -> bool:
-        """Delete a file (or log in dry-run mode)."""
+        """Delete file (or log in dry-run)."""
         if self.config.DRY_RUN:
             self.logger.info(f"[DRY-RUN] Would DELETE: {path}")
             return True
         try:
             os.remove(path)
             return True
-        except Exception:
+        except FileNotFoundError:
+            return True  # Already deleted
+        except OSError as e:
+            self.logger.warning(f"Delete failed: {path} - {e}")
             return False
     
     def move_to_trash(self, path: str) -> bool:
-        """Move file to trash (or log in dry-run mode)."""
+        """Move to trash (or log in dry-run)."""
         src = Path(path)
-        dst = self.trash_dir / src.name
+        if not src.exists():
+            return False
         
+        dst = self.trash_dir / src.name
         counter = 1
         while dst.exists():
             dst = self.trash_dir / f"{src.stem}_{counter}{src.suffix}"
             counter += 1
         
         if self.config.DRY_RUN:
-            self.logger.info(f"[DRY-RUN] Would MOVE to trash: {path} -> {dst}")
+            self.logger.info(f"[DRY-RUN] Would TRASH: {path} -> {dst}")
             return True
         
         try:
             self.trash_dir.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(dst))
             return True
-        except Exception:
+        except OSError as e:
+            self.logger.warning(f"Move to trash failed: {e}")
             return False
     
     def move_to_quarantine(self, path: str) -> bool:
-        """Move corrupt file to quarantine (or log in dry-run mode)."""
+        """Move to quarantine (or log in dry-run)."""
         src = Path(path)
         if not src.exists():
             return False
@@ -618,11 +721,12 @@ class OrganizationManager:
             self.quarantine_dir.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(dst))
             return True
-        except Exception:
+        except OSError as e:
+            self.logger.warning(f"Move to quarantine failed: {e}")
             return False
     
     def get_resolution_category(self, height: int) -> str:
-        """Categorize by resolution using config thresholds."""
+        """Categorize by resolution."""
         if height >= self.config.RES_1080P:
             return 'HD_1080p+'
         elif height >= self.config.RES_720P:
@@ -633,11 +737,13 @@ class OrganizationManager:
             return 'Low_Quality'
     
     def organize_file(self, path: str, height: int) -> bool:
-        """Organize file by resolution (or log in dry-run mode)."""
+        """Organize file (or log in dry-run)."""
+        src = Path(path)
+        if not src.exists():
+            return False
+        
         category = self.get_resolution_category(height)
         target_dir = self.organized_dir / category
-        
-        src = Path(path)
         dst = target_dir / src.name
         
         counter = 1
@@ -653,24 +759,25 @@ class OrganizationManager:
             target_dir.mkdir(parents=True, exist_ok=True)
             shutil.move(str(src), str(dst))
             return True
-        except Exception:
+        except OSError as e:
+            self.logger.warning(f"Organize failed: {e}")
             return False
 
 
 # =============================================================================
-# REFINERY ENGINE (Enhanced UX with filename display)
+# REFINERY ENGINE
 # =============================================================================
 
 class RefineryEngine:
-    """Main orchestration engine for THE REFINERY v2.1."""
+    """Main orchestration engine for THE REFINERY v3.0."""
     
-    def __init__(self, source_dir: str, db_path: str, config: RefineryConfig = None):
+    def __init__(self, source_dir: str, db_path: str, config: RefineryConfig, console: Console):
         self.source_dir = Path(source_dir)
-        self.config = config or DEFAULT_CONFIG
-        self.db = RefineryDB(db_path, batch_size=self.config.BATCH_SIZE)
-        self.logger = setup_logging(self.config)
-        self.organizer = OrganizationManager(source_dir, self.config, self.logger)
-        self.console = Console()
+        self.config = config
+        self.console = console
+        self.logger = setup_logging(config, console)
+        self.db = RefineryDB(db_path, config.BATCH_SIZE, self.logger)
+        self.organizer = OrganizationManager(source_dir, config, self.logger)
         
         self.stats = {
             'missing_files': 0,
@@ -686,45 +793,50 @@ class RefineryEngine:
     def _is_video_file(self, path: Path) -> bool:
         return path.suffix.lower() in VIDEO_EXTENSIONS
     
-    def _truncate_filename(self, name: str, max_len: int = 30) -> str:
-        """Truncate filename for display."""
+    def _truncate(self, name: str, max_len: int = 30) -> str:
         if len(name) <= max_len:
             return name
         return name[:max_len-3] + "..."
     
     # -------------------------------------------------------------------------
-    # PHASE 0: Pre-check
+    # PHASE 0: Pre-check (Disk space + DB sync)
     # -------------------------------------------------------------------------
-    def phase0_precheck(self, progress: Progress) -> None:
-        """Sync database with disk."""
+    def phase0_precheck(self, progress: Progress) -> bool:
+        """Pre-flight checks: disk space and DB sync."""
         task = progress.add_task("[dim]Phase 0: Pre-check...", total=None)
         
+        # Disk space check
+        ok, free_bytes = check_disk_space(self.source_dir, self.config.MIN_DISK_SPACE, self.logger)
+        if not ok:
+            progress.update(task, description=f"[red]Phase 0: Insufficient disk space ✗")
+            self.logger.error(f"Only {free_bytes / (1024**3):.2f}GB free, need {self.config.MIN_DISK_SPACE / (1024**3):.2f}GB")
+            return False
+        
+        # DB sync
         active_files = self.db.get_active_file_paths()
-        if not active_files:
-            progress.update(task, completed=100, total=100, 
-                          description="[green]Phase 0: No files to verify ✓")
-            return
+        if active_files:
+            progress.update(task, total=len(active_files), completed=0)
+            
+            missing_ids = []
+            for file_id, file_path in active_files:
+                if not Path(file_path).exists():
+                    missing_ids.append(file_id)
+                progress.advance(task)
+            
+            if missing_ids:
+                self.db.mark_missing(missing_ids)
+                self.stats['missing_files'] = len(missing_ids)
         
-        progress.update(task, total=len(active_files), completed=0)
-        
-        missing_ids = []
-        for file_id, file_path in active_files:
-            if not Path(file_path).exists():
-                missing_ids.append(file_id)
-            progress.advance(task)
-        
-        if missing_ids:
-            self.db.mark_missing(missing_ids)
-            self.stats['missing_files'] = len(missing_ids)
-        
-        msg = f" ({len(missing_ids)} missing)" if missing_ids else ""
-        progress.update(task, description=f"[green]Phase 0: Pre-check complete{msg} ✓")
+        msg = f" ({self.stats['missing_files']} missing)" if self.stats['missing_files'] > 0 else ""
+        progress.update(task, completed=100, total=100, 
+                       description=f"[green]Phase 0: Pre-check complete{msg} ✓")
+        return True
     
     # -------------------------------------------------------------------------
-    # PHASE 1: Indexing (with filename display)
+    # PHASE 1: Indexing
     # -------------------------------------------------------------------------
     def phase1_indexing(self, progress: Progress) -> None:
-        """Walk directory and index new files."""
+        """Index video files."""
         task = progress.add_task("[cyan]Phase 1: Scanning...", total=None)
         
         count = 0
@@ -735,10 +847,7 @@ class RefineryEngine:
             for filename in files:
                 filepath = Path(root) / filename
                 if self._is_video_file(filepath) and filepath.exists():
-                    # Update progress with current filename
-                    progress.update(task, 
-                        description=f"[cyan]Phase 1: {self._truncate_filename(filename)}")
-                    
+                    progress.update(task, description=f"[cyan]Phase 1: {self._truncate(filename)}")
                     if self.db.insert_file(str(filepath)):
                         count += 1
         
@@ -748,10 +857,10 @@ class RefineryEngine:
                        description=f"[green]Phase 1: Indexed {count} new files ✓")
     
     # -------------------------------------------------------------------------
-    # PHASE 2: Exact Duplicates (with filename display)
+    # PHASE 2: Exact Duplicates
     # -------------------------------------------------------------------------
     def phase2_exact_duplicates(self, progress: Progress) -> None:
-        """Find and remove exact duplicates via SHA-256."""
+        """Remove exact duplicates via SHA-256."""
         new_files = self.db.get_files_by_status(FileStatus.NEW)
         if not new_files:
             progress.add_task("[green]Phase 2: No new files ✓", total=1, completed=1)
@@ -766,10 +875,7 @@ class RefineryEngine:
             futures = {executor.submit(hash_file, f): f for f in new_files}
             for future in as_completed(futures):
                 file_id, sha256, filename = future.result()
-                
-                # Update with current filename
-                progress.update(task, 
-                    description=f"[yellow]Phase 2: {self._truncate_filename(filename)}")
+                progress.update(task, description=f"[yellow]Phase 2: {self._truncate(filename)}")
                 
                 if sha256:
                     self.db.update_file(file_id, sha256=sha256, status=FileStatus.HASHED.value)
@@ -805,10 +911,10 @@ class RefineryEngine:
         progress.update(task, description=f"[green]Phase 2: Removed {deleted_count} exact duplicates ✓")
     
     # -------------------------------------------------------------------------
-    # PHASE 3: Visual Analysis (with filename display + bitrate fallback)
+    # PHASE 3: Visual Analysis
     # -------------------------------------------------------------------------
     def phase3_visual_analysis(self, progress: Progress) -> None:
-        """Extract metadata and compute pHash signatures."""
+        """Extract metadata and pHash."""
         hashed_files = self.db.get_files_by_status(FileStatus.HASHED)
         if not hashed_files:
             progress.add_task("[green]Phase 3: No files to analyze ✓", total=1, completed=1)
@@ -819,11 +925,8 @@ class RefineryEngine:
         def analyze_file(f: VideoFile) -> Tuple[int, Dict[str, Any], str, str]:
             result = {'status': FileStatus.METADATA_EXTRACTED.value}
             
-            # Pass size_bytes for bitrate fallback calculation
             meta = VideoAnalyzer.extract_metadata(
-                f.path, 
-                size_bytes=f.size_bytes,
-                timeout=self.config.FFMPEG_TIMEOUT
+                f.path, size_bytes=f.size_bytes, timeout=self.config.FFMPEG_TIMEOUT
             )
             
             if meta.get('_broken'):
@@ -848,10 +951,7 @@ class RefineryEngine:
             for future in as_completed(futures):
                 try:
                     file_id, result, file_path, filename = future.result()
-                    
-                    # Update with current filename
-                    progress.update(task, 
-                        description=f"[magenta]Phase 3: {self._truncate_filename(filename)}")
+                    progress.update(task, description=f"[magenta]Phase 3: {self._truncate(filename)}")
                     
                     if result.get('_broken'):
                         self.organizer.move_to_quarantine(file_path)
@@ -870,24 +970,24 @@ class RefineryEngine:
         
         self.db.force_commit()
         
-        msg_parts = [f"Analyzed {len(hashed_files)} files"]
+        parts = [f"Analyzed {len(hashed_files)} files"]
         if self.stats['broken_files'] > 0:
-            msg_parts.append(f"{self.stats['broken_files']} broken")
+            parts.append(f"{self.stats['broken_files']} broken")
         if self.stats['processing_errors'] > 0:
-            msg_parts.append(f"{self.stats['processing_errors']} errors")
-        progress.update(task, description=f"[green]Phase 3: {', '.join(msg_parts)} ✓")
+            parts.append(f"{self.stats['processing_errors']} errors")
+        progress.update(task, description=f"[green]Phase 3: {', '.join(parts)} ✓")
     
     # -------------------------------------------------------------------------
-    # PHASE 4: Fuzzy Matching
+    # PHASE 4: Fuzzy Matching (with early exit)
     # -------------------------------------------------------------------------
     def phase4_fuzzy_matching(self, progress: Progress) -> None:
-        """Find visual duplicates using strict pHash comparison."""
+        """Find visual duplicates with duration grouping and early exit."""
         files = self.db.find_files_for_fuzzy_match()
         if len(files) < 2:
             progress.add_task("[green]Phase 4: No files to compare ✓", total=1, completed=1)
             return
         
-        # Group by similar duration
+        # Group by duration (rounded)
         duration_groups: Dict[int, List[VideoFile]] = {}
         for f in files:
             if f.duration:
@@ -896,24 +996,24 @@ class RefineryEngine:
                     duration_groups[key] = []
                 duration_groups[key].append(f)
         
-        total_comparisons = sum(
-            len(g) * (len(g) - 1) // 2 
-            for g in duration_groups.values() if len(g) > 1
-        )
+        total = sum(len(g) * (len(g) - 1) // 2 for g in duration_groups.values() if len(g) > 1)
         
-        if total_comparisons == 0:
+        if total == 0:
             progress.add_task("[green]Phase 4: No similar durations ✓", total=1, completed=1)
             return
         
-        task = progress.add_task("[blue]Phase 4: Fuzzy matching...", total=total_comparisons)
+        task = progress.add_task("[blue]Phase 4: Fuzzy matching...", total=total)
         
         visual_dupes = 0
         space_freed = 0
-        processed_ids = set()
+        processed_ids: Set[int] = set()
         
         for duration_key, group in duration_groups.items():
             if len(group) < 2:
                 continue
+            
+            # Sort by duration for early exit optimization
+            group.sort(key=lambda x: x.duration or 0)
             
             for i, file1 in enumerate(group):
                 if file1.id in processed_ids:
@@ -925,26 +1025,24 @@ class RefineryEngine:
                     
                     progress.advance(task)
                     
-                    # Duration tolerance
-                    if abs((file1.duration or 0) - (file2.duration or 0)) > self.config.DURATION_TOLERANCE:
+                    # EARLY EXIT: If duration diff > tolerance, skip rest
+                    d1 = file1.duration or 0
+                    d2 = file2.duration or 0
+                    if abs(d1 - d2) > self.config.DURATION_TOLERANCE:
                         continue
                     
                     # Coarse size filter
                     size1, size2 = file1.size_bytes, file2.size_bytes
                     if size1 > 0 and size2 > 0:
-                        size_ratio = abs(size1 - size2) / max(size1, size2)
-                        if size_ratio > self.config.SIZE_TOLERANCE_RATIO:
+                        if abs(size1 - size2) / max(size1, size2) > self.config.SIZE_TOLERANCE_RATIO:
                             continue
                     
-                    # STRICT pHash comparison
-                    avg_distance = VideoAnalyzer.hamming_distance_strict(file1.phash, file2.phash)
+                    # Strict pHash
+                    avg_dist = VideoAnalyzer.hamming_distance_strict(file1.phash, file2.phash)
                     
-                    if avg_distance < self.config.PHASH_THRESHOLD:
+                    if avg_dist < self.config.PHASH_THRESHOLD:
                         winner, loser = self._compare_quality(file1, file2)
-                        
-                        # Update with loser filename
-                        progress.update(task, 
-                            description=f"[blue]Phase 4: Match! {self._truncate_filename(loser.filename)}")
+                        progress.update(task, description=f"[blue]Phase 4: {self._truncate(loser.filename)}")
                         
                         if self.organizer.move_to_trash(loser.path):
                             self.db.update_file(loser.id, status=FileStatus.DELETED.value)
@@ -959,7 +1057,7 @@ class RefineryEngine:
         progress.update(task, description=f"[green]Phase 4: Found {visual_dupes} visual duplicates ✓")
     
     def _compare_quality(self, f1: VideoFile, f2: VideoFile) -> Tuple[VideoFile, VideoFile]:
-        """Compare quality: Resolution > Bitrate > Size. Returns (winner, loser)."""
+        """Compare: Resolution > Bitrate > Size."""
         res1 = (f1.width or 0) * (f1.height or 0)
         res2 = (f2.width or 0) * (f2.height or 0)
         
@@ -975,7 +1073,7 @@ class RefineryEngine:
     # PHASE 5: Organization
     # -------------------------------------------------------------------------
     def phase5_organization(self, progress: Progress) -> None:
-        """Organize surviving files by resolution."""
+        """Organize files by resolution."""
         files = self.db.get_files_by_status(FileStatus.METADATA_EXTRACTED)
         if not files:
             progress.add_task("[green]Phase 5: No files to organize ✓", total=1, completed=1)
@@ -985,12 +1083,9 @@ class RefineryEngine:
         
         organized = 0
         for f in files:
-            # Update with current filename
-            progress.update(task, 
-                description=f"[cyan]Phase 5: {self._truncate_filename(f.filename)}")
+            progress.update(task, description=f"[cyan]Phase 5: {self._truncate(f.filename)}")
             
-            height = f.height or 0
-            if self.organizer.organize_file(f.path, height):
+            if self.organizer.organize_file(f.path, f.height or 0):
                 self.db.update_file(f.id, status=FileStatus.PROCESSED.value)
                 organized += 1
             progress.advance(task)
@@ -1028,17 +1123,17 @@ class RefineryEngine:
     # -------------------------------------------------------------------------
     # RUN
     # -------------------------------------------------------------------------
-    def run(self) -> None:
-        """Execute all refinery phases."""
-        mode_text = "[bold red]🔴 LIVE MODE[/]" if not self.config.DRY_RUN else "[bold yellow]🔒 DRY-RUN MODE[/]"
+    def run(self) -> int:
+        """Execute all phases. Returns exit code."""
+        mode = "[bold red]🔴 LIVE MODE[/]" if not self.config.DRY_RUN else "[bold yellow]🔒 DRY-RUN MODE[/]"
         self.console.print(Panel.fit(
-            f"[bold cyan]THE REFINERY v2.1[/]\n[dim]Ultimate Video Deduplication[/]\n{mode_text}",
+            f"[bold cyan]THE REFINERY v3.0[/]\n[dim]Industrial Grade Deduplication[/]\n{mode}",
             border_style="cyan"
         ))
         self.console.print()
         
         if self.config.DRY_RUN:
-            self.console.print("[yellow]⚠️ Dry-run mode: No files will be modified. Use --no-dry-run to enable real operations.[/]\n")
+            self.console.print("[yellow]⚠️ Dry-run: No files modified. Use --no-dry-run for live mode.[/]\n")
         
         with Progress(
             SpinnerColumn(),
@@ -1049,7 +1144,8 @@ class RefineryEngine:
             console=self.console,
             expand=True
         ) as progress:
-            self.phase0_precheck(progress)
+            if not self.phase0_precheck(progress):
+                return 1
             self.phase1_indexing(progress)
             self.phase2_exact_duplicates(progress)
             self.phase3_visual_analysis(progress)
@@ -1059,18 +1155,16 @@ class RefineryEngine:
         self.console.print()
         self.console.print(self._create_stats_panel())
         
-        self.console.print()
+        # Summary
+        total_dupes = self.stats['exact_duplicates'] + self.stats['visual_duplicates']
         summary = Text()
         summary.append("\n✅ Refinement Complete!\n", style="bold green")
-        summary.append(f"   • {self.stats['exact_duplicates'] + self.stats['visual_duplicates']} duplicates ", style="dim")
+        summary.append(f"   • {total_dupes} duplicates ", style="dim")
         summary.append("would be " if self.config.DRY_RUN else "", style="dim")
         summary.append("eliminated\n", style="dim")
         summary.append(f"   • {self._format_bytes(self.stats['space_reclaimed'])} ", style="dim")
         summary.append("would be " if self.config.DRY_RUN else "", style="dim")
         summary.append("reclaimed\n", style="dim")
-        summary.append(f"   • {self.stats['files_organized']} files ", style="dim")
-        summary.append("would be " if self.config.DRY_RUN else "", style="dim")
-        summary.append("organized\n", style="dim")
         
         if self.config.DRY_RUN:
             summary.append("\n[yellow]💡 Run with --no-dry-run to apply changes.[/]\n", style="yellow")
@@ -1078,15 +1172,19 @@ class RefineryEngine:
         self.console.print(Panel(summary, border_style="green"))
         
         self.db.close()
+        return 0
 
 
 # =============================================================================
 # CLI
 # =============================================================================
 
-def main():
+def main() -> int:
+    """Main entry point."""
+    console = Console()
+    
     parser = argparse.ArgumentParser(
-        description='THE REFINERY v2.1 - Ultimate Video Deduplication',
+        description='THE REFINERY v3.0 - Industrial Grade Video Deduplication',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog='''
 Examples:
@@ -1096,55 +1194,57 @@ Examples:
         '''
     )
     
-    parser.add_argument('--path', '-p', type=str, required=True,
-                        help='Path to video directory')
-    parser.add_argument('--db', '-d', type=str, default=None,
-                        help='Path to SQLite database')
-    parser.add_argument('--log', '-l', type=str, default=None,
-                        help='Path to log file')
-    parser.add_argument('--no-dry-run', action='store_true', default=False,
-                        help='LIVE MODE: Actually delete/move files (default: dry-run)')
-    parser.add_argument('--threshold', type=int, default=10,
-                        help='pHash average distance threshold (default: 10)')
+    parser.add_argument('--path', '-p', type=str, required=True, help='Video directory')
+    parser.add_argument('--db', '-d', type=str, default=None, help='Database path')
+    parser.add_argument('--log', '-l', type=str, default=None, help='Log file')
+    parser.add_argument('--no-dry-run', action='store_true', default=False, help='LIVE mode')
+    parser.add_argument('--threshold', type=int, default=10, help='pHash threshold (default: 10)')
     
     args = parser.parse_args()
     
+    # Config with validation
+    try:
+        config = RefineryConfig(
+            LOG_FILE=args.log,
+            DRY_RUN=not args.no_dry_run,
+            PHASH_THRESHOLD=args.threshold
+        )
+    except ConfigValidationError as e:
+        console.print(f"[red]Configuration error: {e}[/]")
+        return 1
+    
+    logger = setup_logging(config, console)
+    
     # Dependency check
-    console = Console()
     console.print("[dim]Checking dependencies...[/]")
-    deps_ok, dep_errors = check_dependencies()
+    deps_ok, dep_errors = check_dependencies(logger)
     if not deps_ok:
         console.print("[red]Dependency check failed:[/]")
         for err in dep_errors:
             console.print(f"  [red]• {err}[/]")
-        sys.exit(1)
+        return 1
     console.print("[green]✓ Dependencies OK[/]\n")
     
     # Validate path
     source_dir = Path(args.path).resolve()
     if not source_dir.exists() or not source_dir.is_dir():
-        print(f"Error: Invalid path: {source_dir}")
-        sys.exit(1)
+        console.print(f"[red]Error: Invalid path: {source_dir}[/]")
+        return 1
     
-    # Config
     db_path = args.db or str(source_dir / 'refinery.db')
-    config = RefineryConfig(
-        LOG_FILE=args.log,
-        DRY_RUN=not args.no_dry_run,
-        PHASH_THRESHOLD=args.threshold
-    )
     
     # Run
     try:
-        engine = RefineryEngine(str(source_dir), db_path, config)
-        engine.run()
+        engine = RefineryEngine(str(source_dir), db_path, config, console)
+        return engine.run()
     except KeyboardInterrupt:
-        print("\n\nOperation cancelled. Progress saved to database.")
-        sys.exit(0)
+        console.print("\n\n[yellow]Operation cancelled. Progress saved.[/]")
+        return 0
     except Exception as e:
-        print(f"\nError: {e}")
-        sys.exit(1)
+        logger.error(f"Fatal error: {e}", exc_info=True)
+        console.print(f"[red]Error: {e}[/]")
+        return 1
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

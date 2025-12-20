@@ -1,21 +1,19 @@
 # THE REFINERY - Active Context
 
 ## Current Focus
-v2.1.0 - Ultimate Video Deduplication Tool.
+v3.0.0 - Industrial Grade Video Deduplication.
 
-## v2.1 Key Features
-- **Bitrate Fallback:** `(size_bytes * 8) / duration` when FFprobe returns None
-- **Filename Display:** Current file shown in progress bar
-- **WAL Mode:** SQLite concurrency fix
-- **Batch Commit:** Every 50 updates
-- **Strict pHash:** Index-to-index, AVG < 10
-- **Dry-Run Default:** `--no-dry-run` for live mode
+## v3.0 Security Features
+- **Thread Lock:** `threading.Lock()` protects DB writes
+- **Context Managers:** All resources properly closed
+- **Specific Exceptions:** No bare `except:` blocks
+- **RichHandler:** Proper logging (no print)
+- **Config Validation:** `__post_init__` checks thresholds
+- **Disk Space Check:** Pre-flight validation
 
 ## Usage
 ```bash
-.\venv\Scripts\activate
-
-# Dry-run (safe)
+# Dry-run (safe, default)
 python the_refinery.py --path "D:\Videos"
 
 # LIVE mode
@@ -23,15 +21,14 @@ python the_refinery.py --path "D:\Videos" --no-dry-run
 ```
 
 ## Configuration (RefineryConfig)
-| Field | Default | Description |
-|-------|---------|-------------|
-| PHASH_THRESHOLD | 10 | Average distance for match |
-| DURATION_TOLERANCE | 1.0 | Seconds |
-| BATCH_SIZE | 50 | Commits |
-| DRY_RUN | True | Safety mode |
-| MAX_WORKERS | auto | CPU count |
+| Field | Default | Validation |
+|-------|---------|------------|
+| PHASH_THRESHOLD | 10 | > 0 |
+| BATCH_SIZE | 50 | > 0 |
+| DRY_RUN | True | - |
+| MIN_DISK_SPACE | 1GB | - |
 
 ## Output
 - `__TRASH_BIN__/` - Duplicates
-- `__QUARANTINE__/` - Broken files
+- `__QUARANTINE__/` - Broken
 - `Organized/` - By resolution
