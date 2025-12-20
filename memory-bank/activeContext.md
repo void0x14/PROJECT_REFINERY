@@ -1,40 +1,37 @@
 # THE REFINERY - Active Context
 
 ## Current Focus
-v2.0.0 - Bulletproof Architecture Complete.
+v2.1.0 - Ultimate Video Deduplication Tool.
 
-## Key v2.0 Features
-- **WAL Mode:** `PRAGMA journal_mode=WAL` for better concurrency
-- **Batch Commit:** Every 50 updates (configurable)
-- **Strict pHash:** Index-to-index comparison, AVERAGE distance < 10
-- **Dry-Run Default:** `--no-dry-run` required to enable real operations
-- **Dynamic Workers:** `os.cpu_count()` or 4
-- **PROCESSING_ERROR Status:** For partial failures
+## v2.1 Key Features
+- **Bitrate Fallback:** `(size_bytes * 8) / duration` when FFprobe returns None
+- **Filename Display:** Current file shown in progress bar
+- **WAL Mode:** SQLite concurrency fix
+- **Batch Commit:** Every 50 updates
+- **Strict pHash:** Index-to-index, AVG < 10
+- **Dry-Run Default:** `--no-dry-run` for live mode
 
 ## Usage
 ```bash
 .\venv\Scripts\activate
 
-# Dry-run mode (safe, default)
+# Dry-run (safe)
 python the_refinery.py --path "D:\Videos"
 
-# LIVE mode (actually deletes/moves files)
+# LIVE mode
 python the_refinery.py --path "D:\Videos" --no-dry-run
-
-# With logging
-python the_refinery.py --path "D:\Videos" --log refinery.log
 ```
 
 ## Configuration (RefineryConfig)
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| phash_threshold | 10 | Average Hamming distance for match |
-| duration_tolerance | 1.0 | Seconds tolerance for fuzzy match |
-| batch_size | 50 | Commit every N updates |
-| dry_run | True | Safety mode (no file ops) |
-| max_workers | auto | CPU count or 4 |
+| Field | Default | Description |
+|-------|---------|-------------|
+| PHASH_THRESHOLD | 10 | Average distance for match |
+| DURATION_TOLERANCE | 1.0 | Seconds |
+| BATCH_SIZE | 50 | Commits |
+| DRY_RUN | True | Safety mode |
+| MAX_WORKERS | auto | CPU count |
 
 ## Output
-- `__TRASH_BIN__/` - Visual duplicates
-- `__QUARANTINE__/` - Corrupt files
+- `__TRASH_BIN__/` - Duplicates
+- `__QUARANTINE__/` - Broken files
 - `Organized/` - By resolution

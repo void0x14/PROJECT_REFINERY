@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-THE REFINERY v2.0 - Bulletproof Video Deduplication & Organization System
-==========================================================================
+THE REFINERY v2.1 - Ultimate Video Deduplication & Organization Tool
+=====================================================================
 A robust, scalable Python script to analyze, clean, and organize large video collections.
 
 Features:
@@ -12,15 +12,13 @@ Features:
 - Phase 4: Fuzzy Matching (Duration + Strict pHash comparison)
 - Phase 5: Organization (Quality-based folder structure)
 
-Key v2.0 Improvements:
-- SQLite WAL mode for better concurrency
-- Batch commit strategy (every 50 updates)
-- Strict pHash comparison (index-to-index, average distance)
-- Dry-run mode DEFAULT ON (safety first)
-- Dynamic thread pool sizing
+v2.1 Improvements:
+- Bitrate fallback calculation when FFprobe returns None
+- Current filename display in progress bar
+- All v2.0 bulletproof features retained
 
 Author: Generated for PROJECT_REFINERY
-Version: 2.0.0
+Version: 2.1.0
 """
 
 import os
@@ -36,7 +34,7 @@ import subprocess
 import threading
 from pathlib import Path
 from dataclasses import dataclass
-from typing import Optional, List, Tuple, Dict, Any, Set
+from typing import Optional, List, Tuple, Dict, Any
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from enum import Enum
 from io import BytesIO
@@ -60,7 +58,7 @@ except ImportError:
 
 
 # =============================================================================
-# CONFIGURATION
+# CONFIGURATION (All thresholds centralized - NO magic numbers in logic)
 # =============================================================================
 
 VIDEO_EXTENSIONS = {'.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm', '.m4v', '.mpeg', '.mpg', '.3gp'}
@@ -79,43 +77,46 @@ class FileStatus(Enum):
 
 @dataclass
 class RefineryConfig:
-    """Centralized configuration for THE REFINERY v2.0."""
-    # Resolution thresholds
-    res_1080p: int = 1080
-    res_720p: int = 720
-    res_480p: int = 480
+    """
+    Centralized configuration for THE REFINERY v2.1.
+    All thresholds and magic numbers are defined here.
+    """
+    # Resolution thresholds for categorization
+    RES_1080P: int = 1080
+    RES_720P: int = 720
+    RES_480P: int = 480
     
     # pHash comparison threshold (AVERAGE Hamming distance)
-    phash_threshold: int = 10
+    PHASH_THRESHOLD: int = 10
     
     # Duration tolerance for fuzzy matching (seconds)
-    duration_tolerance: float = 1.0
+    DURATION_TOLERANCE: float = 1.0
     
     # Thumbnail extraction points (percentage of duration)
-    thumbnail_points: Tuple[float, ...] = (0.15, 0.50, 0.85)
+    THUMBNAIL_POINTS: Tuple[float, ...] = (0.15, 0.50, 0.85)
     
-    # Worker threads (dynamic based on CPU)
-    max_workers: int = 0  # 0 = auto-detect
+    # Worker threads (0 = auto-detect via os.cpu_count())
+    MAX_WORKERS: int = 0
     
     # FFmpeg timeout in seconds
-    ffmpeg_timeout: int = 30
+    FFMPEG_TIMEOUT: int = 30
     
     # Batch commit size for SQLite
-    batch_size: int = 50
+    BATCH_SIZE: int = 50
     
     # Size tolerance ratio for coarse matching
-    size_tolerance_ratio: float = 0.3
+    SIZE_TOLERANCE_RATIO: float = 0.3
     
     # Logging
-    log_level: int = logging.INFO
-    log_file: Optional[str] = None
+    LOG_LEVEL: int = logging.INFO
+    LOG_FILE: Optional[str] = None
     
     # SAFETY FIRST: Dry-run mode (DEFAULT ON)
-    dry_run: bool = True
+    DRY_RUN: bool = True
     
     def __post_init__(self):
-        if self.max_workers <= 0:
-            self.max_workers = os.cpu_count() or 4
+        if self.MAX_WORKERS <= 0:
+            self.MAX_WORKERS = os.cpu_count() or 4
 
 
 # Global default config
@@ -129,19 +130,17 @@ DEFAULT_CONFIG = RefineryConfig()
 def setup_logging(config: RefineryConfig) -> logging.Logger:
     """Configure structured logging."""
     logger = logging.getLogger('refinery')
-    logger.setLevel(config.log_level)
+    logger.setLevel(config.LOG_LEVEL)
     logger.handlers.clear()
     
-    # Console handler (minimal)
     console_handler = logging.StreamHandler()
     console_handler.setLevel(logging.WARNING)
     console_handler.setFormatter(logging.Formatter('%(levelname)s: %(message)s'))
     logger.addHandler(console_handler)
     
-    # File handler (detailed)
-    if config.log_file:
+    if config.LOG_FILE:
         file_handler = RotatingFileHandler(
-            config.log_file, maxBytes=10*1024*1024, backupCount=3
+            config.LOG_FILE, maxBytes=10*1024*1024, backupCount=3
         )
         file_handler.setLevel(logging.DEBUG)
         file_handler.setFormatter(logging.Formatter(
@@ -267,7 +266,7 @@ class RefineryDB:
                 return None
     
     def update_file(self, file_id: int, **kwargs):
-        """Update file fields. Does NOT commit immediately - uses batch strategy."""
+        """Update file fields. Uses batch commit strategy."""
         if not kwargs:
             return
         with self._lock:
@@ -355,11 +354,11 @@ class RefineryDB:
 
 
 # =============================================================================
-# VIDEO ANALYZER (FAST SEEK + STRICT PHASH)
+# VIDEO ANALYZER (FAST SEEK + STRICT PHASH + BITRATE FALLBACK)
 # =============================================================================
 
 class VideoAnalyzer:
-    """Handles video analysis with FAST seek method and strict pHash comparison."""
+    """Handles video analysis with fast seek, strict pHash, and bitrate fallback."""
     
     @staticmethod
     def compute_sha256(path: str, chunk_size: int = 65536) -> Optional[str]:
@@ -374,12 +373,20 @@ class VideoAnalyzer:
             return None
     
     @staticmethod
-    def extract_metadata(path: str, timeout: int = 30) -> Dict[str, Any]:
-        """Extract video metadata using ffprobe with timeout."""
+    def extract_metadata(path: str, size_bytes: int = 0, timeout: int = 30) -> Dict[str, Any]:
+        """
+        Extract video metadata using ffprobe with timeout.
+        
+        CRITICAL: If bitrate is None or 0, calculate it manually:
+        bitrate = (size_bytes * 8) / duration
+        """
         try:
             cmd = ['ffprobe', '-v', 'quiet', '-print_format', 'json', 
                    '-show_format', '-show_streams', path]
-            result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            result = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=timeout,
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
+            )
             
             if result.returncode != 0:
                 return {'_broken': True}
@@ -401,11 +408,15 @@ class VideoAnalyzer:
             if duration <= 0 and width <= 0 and height <= 0:
                 return {'_broken': True}
             
+            # BITRATE FALLBACK: Calculate if missing
+            if (bitrate is None or bitrate == 0) and duration > 0 and size_bytes > 0:
+                bitrate = int((size_bytes * 8) / duration)
+            
             return {
                 'duration': duration,
                 'width': width,
                 'height': height,
-                'bitrate': bitrate
+                'bitrate': bitrate or 0
             }
         except subprocess.TimeoutExpired:
             return {'_broken': True, '_timeout': True}
@@ -421,7 +432,7 @@ class VideoAnalyzer:
         try:
             cmd = [
                 'ffmpeg',
-                '-ss', str(timestamp),  # FAST: -ss before -i
+                '-ss', str(timestamp),
                 '-i', path,
                 '-vframes', '1',
                 '-f', 'image2pipe',
@@ -453,31 +464,32 @@ class VideoAnalyzer:
     @classmethod
     def get_phash_signature(cls, path: str, duration: float, 
                             points: Tuple[float, ...] = (0.15, 0.50, 0.85)) -> Optional[str]:
-        """
-        Generate pHash signature from 3 thumbnails.
-        Returns pipe-separated hash string: "hash1|hash2|hash3"
-        """
+        """Generate pHash signature from 3 thumbnails with proper resource management."""
         if duration <= 0:
             return None
         
         hashes = []
         for point in points:
             timestamp = duration * point
-            img = cls.extract_thumbnail_fast(path, timestamp)
-            if img:
-                h = cls.compute_phash(img)
-                if h:
-                    hashes.append(h)
-                img.close()
-            else:
-                hashes.append(None)  # Placeholder for failed extraction
+            img = None
+            try:
+                img = cls.extract_thumbnail_fast(path, timestamp)
+                if img:
+                    h = cls.compute_phash(img)
+                    if h:
+                        hashes.append(h)
+                    else:
+                        hashes.append(None)
+                else:
+                    hashes.append(None)
+            finally:
+                if img:
+                    img.close()
         
-        # Need at least 2 valid hashes
         valid_count = sum(1 for h in hashes if h is not None)
         if valid_count < 2:
             return None
         
-        # Return with placeholders (will be handled in comparison)
         return '|'.join(h if h else 'NONE' for h in hashes)
     
     @staticmethod
@@ -485,7 +497,6 @@ class VideoAnalyzer:
         """
         Calculate AVERAGE Hamming distance using STRICT index comparison.
         Compare: Thumb1 vs Thumb1, Thumb2 vs Thumb2, Thumb3 vs Thumb3
-        Returns: Average distance (float) or 999 if comparison fails
         """
         if not sig1 or not sig2:
             return 999.0
@@ -499,7 +510,7 @@ class VideoAnalyzer:
         distances = []
         for h1, h2 in zip(hashes1, hashes2):
             if h1 == 'NONE' or h2 == 'NONE':
-                continue  # Skip failed extractions
+                continue
             try:
                 hash1 = imagehash.hex_to_hash(h1)
                 hash2 = imagehash.hex_to_hash(h2)
@@ -520,27 +531,22 @@ class VideoAnalyzer:
 class OrganizationManager:
     """Manages file operations with dry-run support."""
     
-    def __init__(self, base_dir: str, dry_run: bool = True, logger: logging.Logger = None):
+    def __init__(self, base_dir: str, config: RefineryConfig, logger: logging.Logger = None):
         self.base_dir = Path(base_dir)
         self.trash_dir = self.base_dir / '__TRASH_BIN__'
         self.quarantine_dir = self.base_dir / '__QUARANTINE__'
         self.organized_dir = self.base_dir / 'Organized'
-        self.dry_run = dry_run
+        self.config = config
         self.logger = logger or logging.getLogger('refinery')
     
     @staticmethod
     def select_best_filename(files: List[VideoFile]) -> VideoFile:
-        """
-        Select best filename using scoring algorithm.
-        Prefers: longer names, dates, resolution hints.
-        Penalizes: (1), copy, short names.
-        """
+        """Select best filename using scoring algorithm."""
         def score(f: VideoFile) -> float:
             name = Path(f.filename).stem
             lower = name.lower()
             s = 0.0
             
-            # Bonuses
             if re.search(r'20[1-2][0-9]', name): s += 20
             if re.search(r'\d{4}[-_]?\d{2}[-_]?\d{2}', name): s += 10
             if re.search(r'(1080p?|720p?|480p?|4k|2k|hd|fullhd|uhd)', lower): s += 15
@@ -548,7 +554,6 @@ class OrganizationManager:
             s += len(words) * 2
             s += min(len(name) * 0.1, 10)
             
-            # Penalties
             if re.search(r'\(\d+\)', lower): s -= 30
             if 'copy' in lower or 'kopya' in lower: s -= 30
             if re.search(r'_\d+$', name): s -= 15
@@ -563,7 +568,7 @@ class OrganizationManager:
     
     def delete_file(self, path: str) -> bool:
         """Delete a file (or log in dry-run mode)."""
-        if self.dry_run:
+        if self.config.DRY_RUN:
             self.logger.info(f"[DRY-RUN] Would DELETE: {path}")
             return True
         try:
@@ -582,7 +587,7 @@ class OrganizationManager:
             dst = self.trash_dir / f"{src.stem}_{counter}{src.suffix}"
             counter += 1
         
-        if self.dry_run:
+        if self.config.DRY_RUN:
             self.logger.info(f"[DRY-RUN] Would MOVE to trash: {path} -> {dst}")
             return True
         
@@ -605,7 +610,7 @@ class OrganizationManager:
             dst = self.quarantine_dir / f"{src.stem}_{counter}{src.suffix}"
             counter += 1
         
-        if self.dry_run:
+        if self.config.DRY_RUN:
             self.logger.info(f"[DRY-RUN] Would QUARANTINE: {path} -> {dst}")
             return True
         
@@ -616,13 +621,16 @@ class OrganizationManager:
         except Exception:
             return False
     
-    @staticmethod
-    def get_resolution_category(height: int) -> str:
-        """Categorize by resolution."""
-        if height >= 1080: return 'HD_1080p+'
-        elif height >= 720: return 'HD_720p'
-        elif height >= 480: return 'SD_480p'
-        else: return 'Low_Quality'
+    def get_resolution_category(self, height: int) -> str:
+        """Categorize by resolution using config thresholds."""
+        if height >= self.config.RES_1080P:
+            return 'HD_1080p+'
+        elif height >= self.config.RES_720P:
+            return 'HD_720p'
+        elif height >= self.config.RES_480P:
+            return 'SD_480p'
+        else:
+            return 'Low_Quality'
     
     def organize_file(self, path: str, height: int) -> bool:
         """Organize file by resolution (or log in dry-run mode)."""
@@ -637,7 +645,7 @@ class OrganizationManager:
             dst = target_dir / f"{src.stem}_{counter}{src.suffix}"
             counter += 1
         
-        if self.dry_run:
+        if self.config.DRY_RUN:
             self.logger.info(f"[DRY-RUN] Would ORGANIZE: {path} -> {dst}")
             return True
         
@@ -650,22 +658,18 @@ class OrganizationManager:
 
 
 # =============================================================================
-# REFINERY ENGINE
+# REFINERY ENGINE (Enhanced UX with filename display)
 # =============================================================================
 
 class RefineryEngine:
-    """Main orchestration engine for THE REFINERY v2.0."""
+    """Main orchestration engine for THE REFINERY v2.1."""
     
     def __init__(self, source_dir: str, db_path: str, config: RefineryConfig = None):
         self.source_dir = Path(source_dir)
         self.config = config or DEFAULT_CONFIG
-        self.db = RefineryDB(db_path, batch_size=self.config.batch_size)
+        self.db = RefineryDB(db_path, batch_size=self.config.BATCH_SIZE)
         self.logger = setup_logging(self.config)
-        self.organizer = OrganizationManager(
-            source_dir,
-            dry_run=self.config.dry_run,
-            logger=self.logger
-        )
+        self.organizer = OrganizationManager(source_dir, self.config, self.logger)
         self.console = Console()
         
         self.stats = {
@@ -682,11 +686,17 @@ class RefineryEngine:
     def _is_video_file(self, path: Path) -> bool:
         return path.suffix.lower() in VIDEO_EXTENSIONS
     
+    def _truncate_filename(self, name: str, max_len: int = 30) -> str:
+        """Truncate filename for display."""
+        if len(name) <= max_len:
+            return name
+        return name[:max_len-3] + "..."
+    
     # -------------------------------------------------------------------------
-    # PHASE 0: Pre-check (DB/Disk sync)
+    # PHASE 0: Pre-check
     # -------------------------------------------------------------------------
     def phase0_precheck(self, progress: Progress) -> None:
-        """Sync database with disk - mark missing files."""
+        """Sync database with disk."""
         task = progress.add_task("[dim]Phase 0: Pre-check...", total=None)
         
         active_files = self.db.get_active_file_paths()
@@ -711,11 +721,11 @@ class RefineryEngine:
         progress.update(task, description=f"[green]Phase 0: Pre-check complete{msg} ✓")
     
     # -------------------------------------------------------------------------
-    # PHASE 1: Indexing
+    # PHASE 1: Indexing (with filename display)
     # -------------------------------------------------------------------------
     def phase1_indexing(self, progress: Progress) -> None:
         """Walk directory and index new files."""
-        task = progress.add_task("[cyan]Phase 1: Indexing...", total=None)
+        task = progress.add_task("[cyan]Phase 1: Scanning...", total=None)
         
         count = 0
         for root, _, files in os.walk(self.source_dir):
@@ -725,9 +735,12 @@ class RefineryEngine:
             for filename in files:
                 filepath = Path(root) / filename
                 if self._is_video_file(filepath) and filepath.exists():
+                    # Update progress with current filename
+                    progress.update(task, 
+                        description=f"[cyan]Phase 1: {self._truncate_filename(filename)}")
+                    
                     if self.db.insert_file(str(filepath)):
                         count += 1
-                        progress.update(task, description=f"[cyan]Phase 1: Indexed {count} files...")
         
         self.db.force_commit()
         self.stats['files_indexed'] = count
@@ -735,7 +748,7 @@ class RefineryEngine:
                        description=f"[green]Phase 1: Indexed {count} new files ✓")
     
     # -------------------------------------------------------------------------
-    # PHASE 2: Exact Duplicates (SHA-256)
+    # PHASE 2: Exact Duplicates (with filename display)
     # -------------------------------------------------------------------------
     def phase2_exact_duplicates(self, progress: Progress) -> None:
         """Find and remove exact duplicates via SHA-256."""
@@ -746,13 +759,18 @@ class RefineryEngine:
         
         task = progress.add_task("[yellow]Phase 2: Hashing...", total=len(new_files))
         
-        def hash_file(f: VideoFile) -> Tuple[int, Optional[str]]:
-            return f.id, VideoAnalyzer.compute_sha256(f.path)
+        def hash_file(f: VideoFile) -> Tuple[int, Optional[str], str]:
+            return f.id, VideoAnalyzer.compute_sha256(f.path), f.filename
         
-        with ThreadPoolExecutor(max_workers=self.config.max_workers) as executor:
+        with ThreadPoolExecutor(max_workers=self.config.MAX_WORKERS) as executor:
             futures = {executor.submit(hash_file, f): f for f in new_files}
             for future in as_completed(futures):
-                file_id, sha256 = future.result()
+                file_id, sha256, filename = future.result()
+                
+                # Update with current filename
+                progress.update(task, 
+                    description=f"[yellow]Phase 2: {self._truncate_filename(filename)}")
+                
                 if sha256:
                     self.db.update_file(file_id, sha256=sha256, status=FileStatus.HASHED.value)
                 else:
@@ -787,7 +805,7 @@ class RefineryEngine:
         progress.update(task, description=f"[green]Phase 2: Removed {deleted_count} exact duplicates ✓")
     
     # -------------------------------------------------------------------------
-    # PHASE 3: Visual Analysis (Metadata + pHash)
+    # PHASE 3: Visual Analysis (with filename display + bitrate fallback)
     # -------------------------------------------------------------------------
     def phase3_visual_analysis(self, progress: Progress) -> None:
         """Extract metadata and compute pHash signatures."""
@@ -796,21 +814,26 @@ class RefineryEngine:
             progress.add_task("[green]Phase 3: No files to analyze ✓", total=1, completed=1)
             return
         
-        task = progress.add_task("[magenta]Phase 3: Visual analysis...", total=len(hashed_files))
+        task = progress.add_task("[magenta]Phase 3: Analyzing...", total=len(hashed_files))
         
-        def analyze_file(f: VideoFile) -> Tuple[int, Dict[str, Any], str]:
+        def analyze_file(f: VideoFile) -> Tuple[int, Dict[str, Any], str, str]:
             result = {'status': FileStatus.METADATA_EXTRACTED.value}
             
-            meta = VideoAnalyzer.extract_metadata(f.path, timeout=self.config.ffmpeg_timeout)
+            # Pass size_bytes for bitrate fallback calculation
+            meta = VideoAnalyzer.extract_metadata(
+                f.path, 
+                size_bytes=f.size_bytes,
+                timeout=self.config.FFMPEG_TIMEOUT
+            )
             
             if meta.get('_broken'):
-                return f.id, {'status': FileStatus.BROKEN.value, '_broken': True}, f.path
+                return f.id, {'status': FileStatus.BROKEN.value, '_broken': True}, f.path, f.filename
             
             result.update(meta)
             
             if meta.get('duration', 0) > 0:
                 phash_sig = VideoAnalyzer.get_phash_signature(
-                    f.path, meta['duration'], self.config.thumbnail_points
+                    f.path, meta['duration'], self.config.THUMBNAIL_POINTS
                 )
                 if phash_sig:
                     result['phash'] = phash_sig
@@ -818,13 +841,17 @@ class RefineryEngine:
                     result['status'] = FileStatus.PROCESSING_ERROR.value
                     result['_processing_error'] = True
             
-            return f.id, result, f.path
+            return f.id, result, f.path, f.filename
         
-        with ThreadPoolExecutor(max_workers=self.config.max_workers) as executor:
+        with ThreadPoolExecutor(max_workers=self.config.MAX_WORKERS) as executor:
             futures = {executor.submit(analyze_file, f): f for f in hashed_files}
             for future in as_completed(futures):
                 try:
-                    file_id, result, file_path = future.result()
+                    file_id, result, file_path, filename = future.result()
+                    
+                    # Update with current filename
+                    progress.update(task, 
+                        description=f"[magenta]Phase 3: {self._truncate_filename(filename)}")
                     
                     if result.get('_broken'):
                         self.organizer.move_to_quarantine(file_path)
@@ -851,7 +878,7 @@ class RefineryEngine:
         progress.update(task, description=f"[green]Phase 3: {', '.join(msg_parts)} ✓")
     
     # -------------------------------------------------------------------------
-    # PHASE 4: Fuzzy Matching (Strict pHash)
+    # PHASE 4: Fuzzy Matching
     # -------------------------------------------------------------------------
     def phase4_fuzzy_matching(self, progress: Progress) -> None:
         """Find visual duplicates using strict pHash comparison."""
@@ -898,23 +925,26 @@ class RefineryEngine:
                     
                     progress.advance(task)
                     
-                    # Duration tolerance check
-                    if abs((file1.duration or 0) - (file2.duration or 0)) > self.config.duration_tolerance:
+                    # Duration tolerance
+                    if abs((file1.duration or 0) - (file2.duration or 0)) > self.config.DURATION_TOLERANCE:
                         continue
                     
                     # Coarse size filter
                     size1, size2 = file1.size_bytes, file2.size_bytes
                     if size1 > 0 and size2 > 0:
                         size_ratio = abs(size1 - size2) / max(size1, size2)
-                        if size_ratio > self.config.size_tolerance_ratio:
+                        if size_ratio > self.config.SIZE_TOLERANCE_RATIO:
                             continue
                     
-                    # STRICT pHash comparison (index-to-index, average distance)
+                    # STRICT pHash comparison
                     avg_distance = VideoAnalyzer.hamming_distance_strict(file1.phash, file2.phash)
                     
-                    if avg_distance < self.config.phash_threshold:
-                        # Visual duplicate found!
+                    if avg_distance < self.config.PHASH_THRESHOLD:
                         winner, loser = self._compare_quality(file1, file2)
+                        
+                        # Update with loser filename
+                        progress.update(task, 
+                            description=f"[blue]Phase 4: Match! {self._truncate_filename(loser.filename)}")
                         
                         if self.organizer.move_to_trash(loser.path):
                             self.db.update_file(loser.id, status=FileStatus.DELETED.value)
@@ -955,6 +985,10 @@ class RefineryEngine:
         
         organized = 0
         for f in files:
+            # Update with current filename
+            progress.update(task, 
+                description=f"[cyan]Phase 5: {self._truncate_filename(f.filename)}")
+            
             height = f.height or 0
             if self.organizer.organize_file(f.path, height):
                 self.db.update_file(f.id, status=FileStatus.PROCESSED.value)
@@ -996,15 +1030,14 @@ class RefineryEngine:
     # -------------------------------------------------------------------------
     def run(self) -> None:
         """Execute all refinery phases."""
-        # Header
-        mode_text = "[bold red]🔴 LIVE MODE[/]" if not self.config.dry_run else "[bold yellow]🔒 DRY-RUN MODE[/]"
+        mode_text = "[bold red]🔴 LIVE MODE[/]" if not self.config.DRY_RUN else "[bold yellow]🔒 DRY-RUN MODE[/]"
         self.console.print(Panel.fit(
-            f"[bold cyan]THE REFINERY v2.0[/]\n[dim]Bulletproof Video Deduplication[/]\n{mode_text}",
+            f"[bold cyan]THE REFINERY v2.1[/]\n[dim]Ultimate Video Deduplication[/]\n{mode_text}",
             border_style="cyan"
         ))
         self.console.print()
         
-        if self.config.dry_run:
+        if self.config.DRY_RUN:
             self.console.print("[yellow]⚠️ Dry-run mode: No files will be modified. Use --no-dry-run to enable real operations.[/]\n")
         
         with Progress(
@@ -1026,21 +1059,20 @@ class RefineryEngine:
         self.console.print()
         self.console.print(self._create_stats_panel())
         
-        # Summary
         self.console.print()
         summary = Text()
         summary.append("\n✅ Refinement Complete!\n", style="bold green")
         summary.append(f"   • {self.stats['exact_duplicates'] + self.stats['visual_duplicates']} duplicates ", style="dim")
-        summary.append("would be " if self.config.dry_run else "", style="dim")
+        summary.append("would be " if self.config.DRY_RUN else "", style="dim")
         summary.append("eliminated\n", style="dim")
         summary.append(f"   • {self._format_bytes(self.stats['space_reclaimed'])} ", style="dim")
-        summary.append("would be " if self.config.dry_run else "", style="dim")
+        summary.append("would be " if self.config.DRY_RUN else "", style="dim")
         summary.append("reclaimed\n", style="dim")
         summary.append(f"   • {self.stats['files_organized']} files ", style="dim")
-        summary.append("would be " if self.config.dry_run else "", style="dim")
+        summary.append("would be " if self.config.DRY_RUN else "", style="dim")
         summary.append("organized\n", style="dim")
         
-        if self.config.dry_run:
+        if self.config.DRY_RUN:
             summary.append("\n[yellow]💡 Run with --no-dry-run to apply changes.[/]\n", style="yellow")
         
         self.console.print(Panel(summary, border_style="green"))
@@ -1054,7 +1086,7 @@ class RefineryEngine:
 
 def main():
     parser = argparse.ArgumentParser(
-        description='THE REFINERY v2.0 - Bulletproof Video Deduplication',
+        description='THE REFINERY v2.1 - Ultimate Video Deduplication',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog='''
 Examples:
@@ -1097,9 +1129,9 @@ Examples:
     # Config
     db_path = args.db or str(source_dir / 'refinery.db')
     config = RefineryConfig(
-        log_file=args.log,
-        dry_run=not args.no_dry_run,
-        phash_threshold=args.threshold
+        LOG_FILE=args.log,
+        DRY_RUN=not args.no_dry_run,
+        PHASH_THRESHOLD=args.threshold
     )
     
     # Run
