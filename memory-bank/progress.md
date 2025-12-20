@@ -1,32 +1,32 @@
 # THE REFINERY - Progress
 
-## Current Status: ✅ Complete (v3.0.0)
+## Current Status: ✅ Complete (v4.0.0)
 
 ## Version History
 
-### v3.0.0 (Current) - Industrial Grade
-- ✅ Thread Lock for DB writes
-- ✅ Context managers (no leaks)
-- ✅ Specific exception handling
-- ✅ RichHandler logging
-- ✅ Config validation (__post_init__)
-- ✅ Disk space pre-flight check
-- ✅ Early exit in Phase 4
+### v4.0.0 (Current) - Final Industrial
+- ✅ Memory-efficient Phase 4 (iterative duration grouping)
+- ✅ `get_distinct_durations()` DB method
+- ✅ `get_files_by_duration_range()` for per-group fetch
+- ✅ `gc.collect()` after each group
+- ✅ Compound index `idx_status_duration`
+- ✅ Fixed 3-point pHash (NO adaptive)
 
-### v2.1.0
-- ✅ Bitrate fallback
-- ✅ Filename in progress bar
+### v3.0.0
+- ✅ Thread Lock, context managers
+- ✅ Specific exceptions, RichHandler
+- ✅ Config validation, disk space check
 
-### v2.0.0
-- ✅ WAL mode, batch commit
-- ✅ Strict pHash, dry-run default
+### v2.x
+- ✅ WAL mode, batch commit, strict pHash
 
 ### v1.x
-- Initial implementations
+- ✅ Initial implementations
 
 ## What's Left
 - [ ] User testing with 63GB
 
 ## Session Log
 ### 2024-12-20
-- v1.0 → v3.0 complete
+- v1.0 → v4.0 complete
+- Git push to origin/main successful
