@@ -1,44 +1,32 @@
 # THE REFINERY - Progress
 
-## Current Status: ✅ Complete (v1.3.0)
-
-## What Works
-- ✅ Memory bank initialized
-- ✅ `the_refinery.py` v1.3.0 production-ready
+## Current Status: ✅ Complete (v1.2.0)
 
 ## Version History
 
-### v1.3.0 (Current) - Production Grade
-- ✅ `--dry-run` CLI parameter with safety banner
-- ✅ Batch DB updates in Phase 3 (50 files per commit)
-- ✅ `PROCESSING_ERROR` status for partial failures
-- ✅ Path normalization (`os.path.normpath`)
-- ✅ Dry-run integration in OrganizationManager
-
-### v1.2.0
+### v1.2.0 (Current) - Architecture Optimization
 - ✅ `RefineryConfig` dataclass for centralized configuration
-- ✅ Pre-flight dependency check (`check_dependencies()`)
-- ✅ Phase 0: DB/Disk sync (`phase0_precheck()`)
-- ✅ Coarse size filtering in Phase 4
+- ✅ `check_dependencies()` pre-flight check (ffmpeg/ffprobe)
+- ✅ `phase0_precheck()` - syncs DB with disk (marks missing files)
+- ✅ Batch DB methods (`batch_update_status`, `batch_update_files`)
+- ✅ Coarse size filter in phase4 (reduces pHash comparisons)
+- ✅ Structured logging with optional `--log` file
+- ✅ `MISSING` status for files no longer on disk
 
 ### v1.1.0
-- ✅ Smart filename scoring algorithm
-- ✅ Quarantine folder for corrupt/broken files
-- ✅ FFmpeg timeout (30s) prevents hanging
+- ✅ Smart filename scoring (descriptive > short)
+- ✅ Quarantine folder for corrupt files
+- ✅ FFmpeg timeout (30s)
 
 ### v1.0.0
-- ✅ Initial 5-phase pipeline
-- ✅ SQLite resume capability
-- ✅ SHA-256 + pHash deduplication
-- ✅ Rich UI dashboard
+- ✅ Initial 5-phase implementation
 
 ## What's Left
-- [ ] User testing with 63GB dataset (manual)
+- [ ] User testing with 63GB dataset
 
 ## Session Log
 
 ### 2024-12-20
-- v1.0.0 → v1.1.0 → v1.2.0 → v1.3.0 implemented
-- Architectural analysis score: 7.5/10 → 9.5/10 (estimated)
-- FFmpeg optimization (select filter) rejected due to performance concerns
-- Dry-run, batch updates, error handling implemented
+- v1.0.0 implemented
+- v1.1.0 user feedback fixes
+- v1.2.0 architecture optimization complete

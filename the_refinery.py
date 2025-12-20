@@ -13,7 +13,7 @@ Features:
 - Phase 5: Organization (Quality-based folder structure)
 
 Author: Generated for PROJECT_REFINERY
-Version: 1.3.0
+Version: 1.2.0
 """
 
 import os
@@ -74,7 +74,6 @@ class FileStatus(Enum):
     DELETED = "DELETED"
     BROKEN = "BROKEN"  # Corrupt or unreadable files
     MISSING = "MISSING"  # File no longer exists on disk
-    PROCESSING_ERROR = "PROCESSING_ERROR"  # Metadata OK but thumbnail/pHash failed
 
 
 @dataclass
@@ -111,9 +110,6 @@ class RefineryConfig:
     
     # Log file path (None = no file logging)
     log_file: Optional[str] = None
-    
-    # Dry-run mode (no file modifications)
-    dry_run: bool = False
 
 
 # Global default config (can be overridden)
@@ -257,14 +253,12 @@ class RefineryDB:
     def insert_file(self, path: str) -> Optional[int]:
         """Insert a new file into the database. Returns the file ID or None if exists."""
         try:
-            # Normalize path for consistent storage
-            normalized_path = os.path.normpath(path)
-            p = Path(normalized_path)
+            p = Path(path)
             cursor = self.conn.cursor()
             cursor.execute('''
                 INSERT OR IGNORE INTO files (path, filename, extension, size_bytes, status)
                 VALUES (?, ?, ?, ?, ?)
-            ''', (normalized_path, p.name, p.suffix.lower(), p.stat().st_size, FileStatus.NEW.value))
+            ''', (str(path), p.name, p.suffix.lower(), p.stat().st_size, FileStatus.NEW.value))
             self.conn.commit()
             return cursor.lastrowid if cursor.rowcount > 0 else None
         except Exception:
@@ -541,13 +535,11 @@ class VideoAnalyzer:
 class OrganizationManager:
     """Manages file organization, deletion, and categorization."""
     
-    def __init__(self, base_dir: str, dry_run: bool = False, logger: logging.Logger = None):
+    def __init__(self, base_dir: str):
         self.base_dir = Path(base_dir)
         self.trash_dir = self.base_dir / '__TRASH_BIN__'
         self.quarantine_dir = self.base_dir / '__QUARANTINE__'
         self.organized_dir = self.base_dir / 'Organized'
-        self.dry_run = dry_run
-        self.logger = logger or logging.getLogger('refinery')
     
     @staticmethod
     def select_best_filename(files: List[VideoFile]) -> VideoFile:
@@ -616,10 +608,7 @@ class OrganizationManager:
         return max(files, key=filename_score)
     
     def delete_file(self, path: str) -> bool:
-        """Permanently delete a file. In dry-run mode, only logs the action."""
-        if self.dry_run:
-            self.logger.info(f"[DRY-RUN] Would DELETE: {path}")
-            return True
+        """Permanently delete a file."""
         try:
             os.remove(path)
             return True
@@ -627,47 +616,39 @@ class OrganizationManager:
             return False
     
     def move_to_trash(self, path: str) -> bool:
-        """Move a file to the trash bin directory. In dry-run mode, only logs the action."""
-        src = Path(path)
-        dst = self.trash_dir / src.name
-        
-        # Calculate actual destination for logging
-        counter = 1
-        while dst.exists():
-            dst = self.trash_dir / f"{src.stem}_{counter}{src.suffix}"
-            counter += 1
-        
-        if self.dry_run:
-            self.logger.info(f"[DRY-RUN] Would MOVE to trash: {path} -> {dst}")
-            return True
-        
+        """Move a file to the trash bin directory."""
         try:
             self.trash_dir.mkdir(parents=True, exist_ok=True)
+            src = Path(path)
+            dst = self.trash_dir / src.name
+            
+            # Handle name collision
+            counter = 1
+            while dst.exists():
+                dst = self.trash_dir / f"{src.stem}_{counter}{src.suffix}"
+                counter += 1
+            
             shutil.move(str(src), str(dst))
             return True
         except Exception:
             return False
     
     def move_to_quarantine(self, path: str) -> bool:
-        """Move a corrupt/broken file to the quarantine directory. In dry-run mode, only logs the action."""
-        src = Path(path)
-        if not src.exists():
-            return False
-        
-        dst = self.quarantine_dir / src.name
-        
-        # Calculate actual destination for logging
-        counter = 1
-        while dst.exists():
-            dst = self.quarantine_dir / f"{src.stem}_{counter}{src.suffix}"
-            counter += 1
-        
-        if self.dry_run:
-            self.logger.info(f"[DRY-RUN] Would QUARANTINE: {path} -> {dst}")
-            return True
-        
+        """Move a corrupt/broken file to the quarantine directory."""
         try:
             self.quarantine_dir.mkdir(parents=True, exist_ok=True)
+            src = Path(path)
+            if not src.exists():
+                return False
+            
+            dst = self.quarantine_dir / src.name
+            
+            # Handle name collision
+            counter = 1
+            while dst.exists():
+                dst = self.quarantine_dir / f"{src.stem}_{counter}{src.suffix}"
+                counter += 1
+            
             shutil.move(str(src), str(dst))
             return True
         except Exception:
@@ -686,25 +667,21 @@ class OrganizationManager:
             return 'Low_Quality'
     
     def organize_file(self, path: str, height: int) -> bool:
-        """Move file to the appropriate resolution folder. In dry-run mode, only logs the action."""
-        category = self.get_resolution_category(height)
-        target_dir = self.organized_dir / category
-        
-        src = Path(path)
-        dst = target_dir / src.name
-        
-        # Calculate actual destination for logging
-        counter = 1
-        while dst.exists():
-            dst = target_dir / f"{src.stem}_{counter}{src.suffix}"
-            counter += 1
-        
-        if self.dry_run:
-            self.logger.info(f"[DRY-RUN] Would ORGANIZE: {path} -> {dst}")
-            return True
-        
+        """Move file to the appropriate resolution folder."""
         try:
+            category = self.get_resolution_category(height)
+            target_dir = self.organized_dir / category
             target_dir.mkdir(parents=True, exist_ok=True)
+            
+            src = Path(path)
+            dst = target_dir / src.name
+            
+            # Handle name collision
+            counter = 1
+            while dst.exists():
+                dst = target_dir / f"{src.stem}_{counter}{src.suffix}"
+                counter += 1
+            
             shutil.move(str(src), str(dst))
             return True
         except Exception:
@@ -722,13 +699,9 @@ class RefineryEngine:
         self.source_dir = Path(source_dir)
         self.config = config or DEFAULT_CONFIG
         self.db = RefineryDB(db_path)
+        self.organizer = OrganizationManager(source_dir)
         self.console = Console()
         self.logger = setup_logging(self.config, self.console)
-        self.organizer = OrganizationManager(
-            source_dir, 
-            dry_run=self.config.dry_run, 
-            logger=self.logger
-        )
         
         # Statistics
         self.stats = {
@@ -861,6 +834,8 @@ class RefineryEngine:
         
         task = progress.add_task("[magenta]Phase 3: Visual analysis...", total=len(hashed_files))
         
+        broken_count = 0
+        
         def analyze_file(f: VideoFile) -> Tuple[int, Dict[str, Any], str]:
             """Returns (file_id, result_dict, original_path)"""
             result = {'status': FileStatus.METADATA_EXTRACTED.value}
@@ -879,17 +854,8 @@ class RefineryEngine:
                 phash_sig = VideoAnalyzer.get_combined_signature(f.path, meta['duration'])
                 if phash_sig:
                     result['phash'] = phash_sig
-                else:
-                    # Metadata OK but pHash failed - mark as PROCESSING_ERROR
-                    result['status'] = FileStatus.PROCESSING_ERROR.value
-                    result['_processing_error'] = True
             
             return f.id, result, f.path
-        
-        # Batch update tracking
-        pending_updates: List[Tuple[int, Dict[str, Any]]] = []
-        batch_size = self.config.db_batch_size
-        processing_errors = 0
         
         with ThreadPoolExecutor(max_workers=self.config.max_workers) as executor:
             futures = {executor.submit(analyze_file, f): f for f in hashed_files}
@@ -902,34 +868,15 @@ class RefineryEngine:
                         if self.organizer.move_to_quarantine(file_path):
                             self.stats['broken_files'] += 1
                         del result['_broken']
-                        pending_updates.append((file_id, {'status': FileStatus.BROKEN.value}))
-                    elif result.get('_processing_error'):
-                        del result['_processing_error']
-                        processing_errors += 1
-                        pending_updates.append((file_id, result))
+                        self.db.update_file(file_id, status=FileStatus.BROKEN.value)
                     else:
-                        pending_updates.append((file_id, result))
-                    
-                    # Batch commit when reaching batch_size
-                    if len(pending_updates) >= batch_size:
-                        self.db.batch_update_files(pending_updates)
-                        pending_updates.clear()
-                        
-                except Exception as e:
-                    self.logger.debug(f"Phase 3 error: {e}")
+                        self.db.update_file(file_id, **result)
+                except Exception:
+                    pass
                 progress.advance(task)
         
-        # Commit remaining updates
-        if pending_updates:
-            self.db.batch_update_files(pending_updates)
-        
-        # Build summary message
-        msg_parts = [f"Analyzed {len(hashed_files)} files"]
-        if self.stats['broken_files'] > 0:
-            msg_parts.append(f"{self.stats['broken_files']} quarantined")
-        if processing_errors > 0:
-            msg_parts.append(f"{processing_errors} partial errors")
-        progress.update(task, description=f"[green]Phase 3: {', '.join(msg_parts)} ✓")
+        broken_msg = f" ({self.stats['broken_files']} quarantined)" if self.stats['broken_files'] > 0 else ""
+        progress.update(task, description=f"[green]Phase 3: Analyzed {len(hashed_files)} files{broken_msg} ✓")
     
     def phase4_fuzzy_matching(self, progress: Progress) -> None:
         """Phase 4: Find visual duplicates using duration + pHash."""
@@ -1135,7 +1082,6 @@ Examples:
   python the_refinery.py --path /videos
   python the_refinery.py --path /videos --db /custom/path/refinery.db
   python the_refinery.py --path /videos --log refinery.log
-  python the_refinery.py --path /videos --dry-run
         '''
     )
     
@@ -1158,13 +1104,6 @@ Examples:
         type=str,
         default=None,
         help='Path to log file for detailed logging (optional)'
-    )
-    
-    parser.add_argument(
-        '--dry-run',
-        action='store_true',
-        default=False,
-        help='Simulation mode: analyze and report without actually deleting/moving files'
     )
     
     args = parser.parse_args()
@@ -1193,16 +1132,8 @@ Examples:
     # Set database path
     db_path = args.db if args.db else str(source_dir / 'refinery.db')
     
-    # Create config with optional log file and dry-run mode
-    config = RefineryConfig(log_file=args.log, dry_run=args.dry_run)
-    
-    # Dry-run banner
-    if config.dry_run:
-        console.print(Panel.fit(
-            "[bold yellow]🔒 DRY-RUN MODE[/]\n[dim]No files will be deleted, moved, or modified.[/]",
-            border_style="yellow"
-        ))
-        console.print()
+    # Create config with optional log file
+    config = RefineryConfig(log_file=args.log)
     
     # Run the refinery
     try:
