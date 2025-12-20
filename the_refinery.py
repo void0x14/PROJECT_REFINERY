@@ -408,8 +408,10 @@ class VideoAnalyzer:
             return None
     
     @staticmethod
-    def extract_metadata(path: str, timeout: int = FFMPEG_TIMEOUT) -> Dict[str, Any]:
+    def extract_metadata(path: str, timeout: int = None) -> Dict[str, Any]:
         """Extract video metadata using ffprobe with timeout protection."""
+        if timeout is None:
+            timeout = DEFAULT_CONFIG.ffmpeg_timeout
         try:
             # Use subprocess with timeout to prevent hanging on corrupt files
             cmd = ['ffprobe', '-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', path]
@@ -449,8 +451,10 @@ class VideoAnalyzer:
             return {'_broken': True}
     
     @staticmethod
-    def extract_thumbnail(path: str, timestamp: float, timeout: int = FFMPEG_TIMEOUT) -> Optional[Image.Image]:
+    def extract_thumbnail(path: str, timestamp: float, timeout: int = None) -> Optional[Image.Image]:
         """Extract a single thumbnail at the specified timestamp with timeout protection."""
+        if timeout is None:
+            timeout = DEFAULT_CONFIG.ffmpeg_timeout
         try:
             # Build ffmpeg command with timeout
             cmd = [
@@ -1077,6 +1081,7 @@ def main():
 Examples:
   python the_refinery.py --path /videos
   python the_refinery.py --path /videos --db /custom/path/refinery.db
+  python the_refinery.py --path /videos --log refinery.log
         '''
     )
     
@@ -1094,7 +1099,25 @@ Examples:
         help='Path to the SQLite database file (default: <path>/refinery.db)'
     )
     
+    parser.add_argument(
+        '--log', '-l',
+        type=str,
+        default=None,
+        help='Path to log file for detailed logging (optional)'
+    )
+    
     args = parser.parse_args()
+    
+    # Pre-flight check: Verify dependencies
+    console = Console()
+    console.print("[dim]Checking dependencies...[/]")
+    deps_ok, dep_errors = check_dependencies()
+    if not deps_ok:
+        console.print("[red]Dependency check failed:[/]")
+        for err in dep_errors:
+            console.print(f"  [red]• {err}[/]")
+        sys.exit(1)
+    console.print("[green]✓ Dependencies OK[/]\n")
     
     # Validate source path
     source_dir = Path(args.path).resolve()
@@ -1109,9 +1132,12 @@ Examples:
     # Set database path
     db_path = args.db if args.db else str(source_dir / 'refinery.db')
     
+    # Create config with optional log file
+    config = RefineryConfig(log_file=args.log)
+    
     # Run the refinery
     try:
-        engine = RefineryEngine(str(source_dir), db_path)
+        engine = RefineryEngine(str(source_dir), db_path, config)
         engine.run()
     except KeyboardInterrupt:
         print("\n\nOperation cancelled by user. Progress saved to database.")
