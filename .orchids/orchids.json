@@ -1,7 +1,0 @@
-{
-  "projectId": "c7060ca4-6abe-4a0e-8427-dd9e301e1d71",
-  "createdAt": 1734685200000,
-  "startupCommands": [
-    "pip install ffmpeg-python Pillow imagehash rich; python the_refinery.py --path ./venv/images"
-  ]
-}

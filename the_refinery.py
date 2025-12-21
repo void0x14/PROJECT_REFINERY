@@ -20,7 +20,7 @@ v4.1 Key Features:
 - Fixed 3-point pHash (15%, 50%, 85%) - NO adaptive
 - Enhanced logging for match decisions
 
-Author: Generated for PROJECT_REFINERY
+Author: void0x14
 Version: 4.1.0
 """
 
