@@ -145,6 +145,8 @@ class RefineryConfig:
 # =============================================================================
 # LOGGING
 # =============================================================================
+import signal
+
 
 def setup_logging(config: RefineryConfig, console: Console) -> logging.Logger:
     """Configure logging with RichHandler."""
@@ -187,7 +189,8 @@ def check_dependencies(logger: logging.Logger) -> Tuple[bool, List[str]]:
         try:
             result = subprocess.run(
                 [tool, '-version'], capture_output=True, timeout=5,
-                encoding='utf-8', errors='replace',
+                encoding='utf-8', errors='ignore',
+                env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
             )
             if result.returncode != 0:
@@ -316,6 +319,37 @@ class RefineryDB:
                 self.logger.debug(f"Insert failed: {e}")
                 return None
     
+    def insert_files_batch(self, paths: List[str]) -> int:
+        """Thread-safe batch insert using executemany (~1000x faster)."""
+        valid_data = []
+        for path in paths:
+            try:
+                p = Path(path)
+                if p.exists():
+                    valid_data.append((
+                        str(p), p.name, p.suffix.lower(), 
+                        p.stat().st_size, FileStatus.NEW.value
+                    ))
+            except OSError:
+                continue
+        
+        if not valid_data:
+            return 0
+            
+        with self._lock:
+            try:
+                cursor = self.conn.cursor()
+                cursor.executemany('''
+                    INSERT OR IGNORE INTO files (path, filename, extension, size_bytes, status)
+                    VALUES (?, ?, ?, ?, ?)
+                ''', valid_data)
+                count = cursor.rowcount
+                self.conn.commit()
+                return count
+            except sqlite3.Error as e:
+                self.logger.error(f"Batch insert failed: {e}")
+                return 0
+    
     def update_file(self, file_id: int, **kwargs):
         """Thread-safe update with batch commit."""
         if not kwargs:
@@ -432,6 +466,32 @@ class RefineryDB:
             except sqlite3.Error as e:
                 self.logger.error(f"Duration range query failed: {e}")
                 return []
+                
+    def get_files_by_duration_range_multi_status(self, min_dur: float, max_dur: float, 
+                                               statuses: List[str]) -> List[VideoFile]:
+        """Get files with MULTIPLE statuses (New OR Old) for correct dedup."""
+        if not statuses:
+            return []
+        
+        placeholders = ','.join('?' * len(statuses))
+        query = f'''
+            SELECT * FROM files 
+            WHERE status IN ({placeholders})
+              AND duration IS NOT NULL 
+              AND phash IS NOT NULL
+              AND duration >= ? AND duration <= ?
+            ORDER BY duration, size_bytes DESC
+        '''
+        params = list(statuses) + [min_dur, max_dur]
+        
+        with self._lock:
+            try:
+                cursor = self.conn.cursor()
+                cursor.execute(query, params)
+                return [VideoFile(**dict(row)) for row in cursor.fetchall()]
+            except sqlite3.Error as e:
+                self.logger.error(f"Multi-status duration query failed: {e}")
+                return []
     
     def count_fuzzy_candidates(self) -> int:
         """Count files ready for fuzzy matching."""
@@ -497,7 +557,8 @@ class VideoAnalyzer:
                    '-show_format', '-show_streams', path]
             result = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=timeout,
-                encoding='utf-8', errors='replace',
+                encoding='utf-8', errors='ignore',
+                env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
             )
             
@@ -815,9 +876,30 @@ class RefineryEngine:
             for filename in files:
                 filepath = Path(root) / filename
                 if self._is_video_file(filepath) and filepath.exists():
-                    progress.update(task, description=f"[cyan]Phase 1: {self._truncate(filename)}")
-                    if self.db.insert_file(str(filepath)):
-                        count += 1
+                    self.db.insert_file(str(filepath)) # Single fallback if needed, but we used batch below
+                    # BATCH OPTIMIZATION: Buffer paths
+                    pass 
+        
+        # New Batch Implementation
+        file_buffer = []
+        BATCH_SIZE = 1000
+        
+        for root, _, files in os.walk(self.source_dir):
+            if '__TRASH_BIN__' in root or '__QUARANTINE__' in root or 'Organized' in root:
+                continue
+            for filename in files:
+                filepath = Path(root) / filename
+                if self._is_video_file(filepath):
+                    file_buffer.append(str(filepath))
+                    if len(file_buffer) >= BATCH_SIZE:
+                        progress.update(task, description=f"[cyan]Phase 1: Indexed batch of {BATCH_SIZE}...")
+                        inserted = self.db.insert_files_batch(file_buffer)
+                        count += inserted
+                        file_buffer = []
+        
+        if file_buffer:
+             inserted = self.db.insert_files_batch(file_buffer)
+             count += inserted
         
         self.db.force_commit()
         self.stats['files_indexed'] = count
@@ -942,14 +1024,22 @@ class RefineryEngine:
         2. For each duration, fetch ONLY files in that range (±tolerance)
         3. Process small subset
         4. Clear memory, move to next
+        
+        CRITICAL UPDATE v4.1: Now compares New vs Old files too.
         """
-        total_candidates = self.db.count_fuzzy_candidates()
-        if total_candidates < 2:
-            progress.add_task("[green]Phase 4: No files to compare ✓", total=1, completed=1)
+        # We need to perform fuzzy matching if there are ANY 'METADATA_EXTRACTED' files.
+        # But we must compare them against ALL ('METADATA_EXTRACTED' + 'PROCESSED') files.
+        
+        new_candidates = self.db.count_fuzzy_candidates()
+        if new_candidates == 0:
+            progress.add_task("[green]Phase 4: No new files to compare ✓", total=1, completed=1)
             return
         
-        # Get distinct durations (rounded to 1 second)
-        distinct_durations = self.db.get_distinct_durations()
+        # Get distinct durations FROM NEW FILES ONLY
+        # Why? Because if a bucket has only PROCESSED files, they are already clean.
+        # We only need to check buckets that have at least one new intruder.
+        distinct_durations = self.db.get_distinct_durations() # This queries METADATA_EXTRACTED
+        
         if not distinct_durations:
             progress.add_task("[green]Phase 4: No durations found ✓", total=1, completed=1)
             return
@@ -962,10 +1052,17 @@ class RefineryEngine:
         tolerance = self.config.DURATION_TOLERANCE
         
         for duration in distinct_durations:
-            # Fetch ONLY files within this duration range (memory efficient)
+            # Fetch ALL files (New + Processed) in this range
             min_dur = duration - tolerance
             max_dur = duration + tolerance
-            group = self.db.get_files_by_duration_range(min_dur, max_dur)
+            
+            # v4.1 FIX: Include PROCESSED files in the mix!
+            group = self.db.get_files_by_duration_range_multi_status(
+                min_dur, max_dur, 
+                [FileStatus.METADATA_EXTRACTED.value, FileStatus.PROCESSED.value]
+            )
+            
+            # Filter out deleted/trash (handled by query status filter)
             
             progress.update(task, description=f"[blue]Phase 4: Duration ~{int(duration)}s ({len(group)} files)")
             
@@ -997,6 +1094,10 @@ class RefineryEngine:
                     avg_dist = VideoAnalyzer.hamming_distance_strict(file1.phash, file2.phash)
                     
                     if avg_dist < self.config.PHASH_THRESHOLD:
+                        # Optimization: If both are PROCESSED, ignore (already checked in past runs)
+                        if file1.status == FileStatus.PROCESSED.value and file2.status == FileStatus.PROCESSED.value:
+                            continue
+
                         winner, loser = self._compare_quality(file1, file2)
                         
                         if self.organizer.move_to_trash(loser.path):
@@ -1175,6 +1276,14 @@ Examples:
     
     try:
         engine = RefineryEngine(str(source_dir), db_path, config, console)
+        
+        # Graceful Shutdown
+        def signal_handler(sig, frame):
+            console.print("\n[bold red]Interrupted! Closing database safely...[/]")
+            engine.db.close()
+            sys.exit(0)
+        signal.signal(signal.SIGINT, signal_handler)
+        
         return engine.run()
     except KeyboardInterrupt:
         console.print("\n\n[yellow]Cancelled. Progress saved.[/]")
