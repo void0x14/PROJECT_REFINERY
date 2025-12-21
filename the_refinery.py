@@ -187,6 +187,7 @@ def check_dependencies(logger: logging.Logger) -> Tuple[bool, List[str]]:
         try:
             result = subprocess.run(
                 [tool, '-version'], capture_output=True, timeout=5,
+                encoding='utf-8', errors='replace',
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
             )
             if result.returncode != 0:
@@ -496,6 +497,7 @@ class VideoAnalyzer:
                    '-show_format', '-show_streams', path]
             result = subprocess.run(
                 cmd, capture_output=True, text=True, timeout=timeout,
+                encoding='utf-8', errors='replace',
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
             )
             
@@ -535,7 +537,7 @@ class VideoAnalyzer:
             cmd = ['ffmpeg', '-ss', str(timestamp), '-i', path,
                    '-vframes', '1', '-f', 'image2pipe', '-vcodec', 'mjpeg', '-']
             result = subprocess.run(
-                cmd, capture_output=True, timeout=timeout,
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0
             )
             if result.returncode != 0 or not result.stdout:
