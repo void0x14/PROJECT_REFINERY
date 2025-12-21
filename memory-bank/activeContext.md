@@ -1,23 +1,25 @@
 # THE REFINERY - Active Context
 
 ## Current Focus
-v4.1.0 - Runnability Hardening Release.
+v4.1.1 - False Positive Hardening Release.
 
-## v4.1 Key Improvements
-- **Resource Cleanup:** `finally` block ensures `db.close()` always called
-- **Signal Safety:** Race condition fix with `threading.Event()`
-- **Exception Resilience:** Per-future exception handling in Phase 2/3
-- **Configuration:** All magic numbers centralized in `RefineryConfig`
-- **SQLite Robustness:** `busy_timeout` pragma to handle locked DB
+## v4.1.1 Key Improvements
+- **Strict pHash:** Maksimum mesafe kontrolü eklendi (threshold * 2 aşılırsa eşleşme reddedilir)
+- **Enhanced Logging:** Eşleşme kararları artık loglara kaydediliyor
+- **Transparent Decisions:** Bireysel kare mesafeleri kullanıcıya gösteriliyor
 
-## New Config Fields (v4.1)
-| Field | Default | Description |
-|-------|---------|-------------|
-| SHA256_CHUNK_SIZE | 65536 | Bytes per chunk |
-| INDEX_BATCH_SIZE | 1000 | Files per batch insert |
-| SQLITE_CACHE_SIZE | -64000 | Cache size (KB) |
-| SQLITE_BUSY_TIMEOUT | 5000 | Lock wait (ms) |
-| NO_MATCH_DISTANCE | 999.0 | Sentinel value |
+## pHash Comparison Logic (v4.1.1)
+```python
+# Eski (v4.1.0): Sadece ortalama kontrolü
+if average_distance < threshold:
+    match = True
+
+# Yeni (v4.1.1): Ortalama + Maksimum kontrolü
+if ANY_single_distance > threshold * 2:
+    match = False  # EARLY REJECTION
+elif average_distance < threshold:
+    match = True
+```
 
 ## Usage
 ```bash
@@ -28,7 +30,7 @@ python the_refinery.py --path "D:\Videos"
 python the_refinery.py --path "D:\Videos" --no-dry-run
 ```
 
-## Output
-- `__TRASH_BIN__/` - Duplicates
-- `__QUARANTINE__/` - Broken
-- `Organized/` - By resolution
+## Output Folders
+- `__TRASH_BIN__/` - Görsel eşleşmeler (geri alınabilir)
+- `__QUARANTINE__/` - Bozuk dosyalar
+- `Organized/` - Çözünürlüğe göre sıralı

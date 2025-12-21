@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-THE REFINERY v4.0 - Final Industrial-Grade Video Deduplication Tool
-====================================================================
+THE REFINERY v4.1 - False Positive Hardened Video Deduplication Tool
+=====================================================================
 A robust, memory-efficient Python script for large-scale video deduplication.
 
 Features:
@@ -12,16 +12,16 @@ Features:
 - Phase 4: Fuzzy Matching (Memory-efficient iterative duration grouping)
 - Phase 5: Organization (Quality-based folder structure)
 
-v4.0 Key Features:
+v4.1 Key Features:
+- STRICT pHash comparison: Max distance check prevents false positives
 - Memory-efficient Phase 4 (iterative duration grouping, not full RAM load)
 - Database indexes for query optimization
 - Thread-safe batch commits
 - Fixed 3-point pHash (15%, 50%, 85%) - NO adaptive
-- Context managers for all resources
-- RichHandler logging
+- Enhanced logging for match decisions
 
 Author: Generated for PROJECT_REFINERY
-Version: 4.0.0
+Version: 4.1.0
 """
 
 import os
@@ -683,16 +683,25 @@ class VideoAnalyzer:
         return '|'.join(h if h else 'NONE' for h in hashes)
     
     @staticmethod
-    def hamming_distance_strict(sig1: str, sig2: str) -> float:
-        """Calculate AVERAGE Hamming distance (strict index comparison)."""
+    def hamming_distance_strict(sig1: str, sig2: str, threshold: int = 10) -> Tuple[float, List[int]]:
+        """
+        Calculate Hamming distance with STRICT validation.
+        
+        v4.1 IMPROVEMENT: Now returns (avg_distance, individual_distances).
+        Caller can check if ANY single distance exceeds threshold*2 to reject false positives.
+        
+        Returns:
+            Tuple[float, List[int]]: (average_distance, list_of_individual_distances)
+                                      Returns (999.0, []) on failure.
+        """
         if not sig1 or not sig2:
-            return 999.0
+            return 999.0, []
         
         hashes1 = sig1.split('|')
         hashes2 = sig2.split('|')
         
         if len(hashes1) != len(hashes2):
-            return 999.0
+            return 999.0, []
         
         distances: List[int] = []
         for h1, h2 in zip(hashes1, hashes2):
@@ -701,14 +710,20 @@ class VideoAnalyzer:
             try:
                 hash1 = imagehash.hex_to_hash(h1)
                 hash2 = imagehash.hex_to_hash(h2)
-                distances.append(hash1 - hash2)
+                dist = hash1 - hash2
+                distances.append(dist)
+                
+                # v4.1: EARLY REJECTION - If ANY single frame is too different, reject immediately
+                if dist > threshold * 2:
+                    return 999.0, distances
             except (ValueError, TypeError):
                 continue
         
         if not distances:
-            return 999.0
+            return 999.0, []
         
-        return sum(distances) / len(distances)
+        avg = sum(distances) / len(distances)
+        return avg, distances
 
 
 # =============================================================================
@@ -1124,13 +1139,21 @@ class RefineryEngine:
                         if abs(s1 - s2) / max(s1, s2) > self.config.SIZE_TOLERANCE_RATIO:
                             continue
                     
-                    # pHash comparison
-                    avg_dist = VideoAnalyzer.hamming_distance_strict(file1.phash, file2.phash)
+                    # pHash comparison - v4.1: Now returns (avg, individual_distances)
+                    avg_dist, individual_dists = VideoAnalyzer.hamming_distance_strict(
+                        file1.phash, file2.phash, self.config.PHASH_THRESHOLD
+                    )
                     
                     if avg_dist < self.config.PHASH_THRESHOLD:
                         # Optimization: If both are PROCESSED, ignore (already checked in past runs)
                         if file1.status == FileStatus.PROCESSED.value and file2.status == FileStatus.PROCESSED.value:
                             continue
+                        
+                        # v4.1: ENHANCED LOGGING - Show exact distances for transparency
+                        self.logger.info(
+                            f"Match: {file1.filename} & {file2.filename} | "
+                            f"Dists: {individual_dists} | Avg: {avg_dist:.2f}"
+                        )
 
                         winner, loser = self._compare_quality(file1, file2)
                         
@@ -1213,7 +1236,7 @@ class RefineryEngine:
         """Execute all phases."""
         mode = "[bold red]🔴 LIVE MODE[/]" if not self.config.DRY_RUN else "[bold yellow]🔒 DRY-RUN MODE[/]"
         self.console.print(Panel.fit(
-            f"[bold cyan]THE REFINERY v4.0[/]\n[dim]Final Industrial-Grade Tool[/]\n{mode}",
+            f"[bold cyan]THE REFINERY v4.1[/]\n[dim]False Positive Hardened[/]\n{mode}",
             border_style="cyan"
         ))
         self.console.print()
@@ -1263,7 +1286,7 @@ def main() -> int:
     console = Console()
     
     parser = argparse.ArgumentParser(
-        description='THE REFINERY v4.0 - Final Industrial-Grade Video Deduplication',
+        description='THE REFINERY v4.1 - False Positive Hardened Video Deduplication',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog='''
 Examples:

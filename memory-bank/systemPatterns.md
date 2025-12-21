@@ -84,3 +84,9 @@ NEW ─► HASHED ─► METADATA_EXTRACTED ─► PROCESSED
 3. **Per-task exception handling** - Individual failures don't crash phases
 4. **Centralized configuration** - All magic numbers in `RefineryConfig`
 5. **SQLite busy handling** - `busy_timeout` pragma for concurrent access
+
+## v4.1.1 False Positive Prevention
+1. **Max Distance Check** - If ANY frame's pHash distance > `threshold * 2`, reject match
+2. **Detailed Logging** - Log individual distances: `[2, 5, 20]` with average
+3. **Early Rejection** - Fail fast on outlier frame before wasting CPU on average calculation
+
