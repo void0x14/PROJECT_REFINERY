@@ -266,6 +266,7 @@ class RefineryDB:
             cursor.execute("PRAGMA synchronous=NORMAL;")
             cursor.execute("PRAGMA cache_size=-64000;")  # 64MB cache
             cursor.execute("PRAGMA temp_store=MEMORY;")
+            cursor.execute("PRAGMA auto_vacuum=INCREMENTAL;")
             self.conn.commit()
         except sqlite3.Error as e:
             self.logger.warning(f"PRAGMA setup warning: {e}")
@@ -300,22 +301,37 @@ class RefineryDB:
             self.logger.error(f"Schema creation failed: {e}", exc_info=True)
             raise
     
+    def __enter__(self):
+        """Context manager entry."""
+        return self
+    
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """Context manager exit - ensures cleanup."""
+        self.close()
+        return False
+    
     def insert_file(self, path: str) -> Optional[int]:
         """Thread-safe insert with batch commit."""
+        # Validate outside lock to minimize lock contention
+        try:
+            p = Path(path)
+            if not p.exists():
+                return None
+            file_data = (str(path), p.name, p.suffix.lower(), p.stat().st_size, FileStatus.NEW.value)
+        except OSError:
+            return None
+        
         with self._lock:
             try:
-                p = Path(path)
-                if not p.exists():
-                    return None
                 cursor = self.conn.cursor()
                 cursor.execute('''
                     INSERT OR IGNORE INTO files (path, filename, extension, size_bytes, status)
                     VALUES (?, ?, ?, ?, ?)
-                ''', (str(path), p.name, p.suffix.lower(), p.stat().st_size, FileStatus.NEW.value))
+                ''', file_data)
                 self._pending_updates += 1
                 self._maybe_commit()
                 return cursor.lastrowid if cursor.rowcount > 0 else None
-            except (sqlite3.Error, OSError) as e:
+            except sqlite3.Error as e:
                 self.logger.debug(f"Insert failed: {e}")
                 return None
     
@@ -869,20 +885,10 @@ class RefineryEngine:
         """Index video files."""
         task = progress.add_task("[cyan]Phase 1: Scanning...", total=None)
         
-        count = 0
-        for root, _, files in os.walk(self.source_dir):
-            if '__TRASH_BIN__' in root or '__QUARANTINE__' in root or 'Organized' in root:
-                continue
-            for filename in files:
-                filepath = Path(root) / filename
-                if self._is_video_file(filepath) and filepath.exists():
-                    self.db.insert_file(str(filepath)) # Single fallback if needed, but we used batch below
-                    # BATCH OPTIMIZATION: Buffer paths
-                    pass 
-        
-        # New Batch Implementation
+        # Batch Implementation
         file_buffer = []
         BATCH_SIZE = 1000
+        count = 0
         
         for root, _, files in os.walk(self.source_dir):
             if '__TRASH_BIN__' in root or '__QUARANTINE__' in root or 'Organized' in root:
@@ -903,6 +909,11 @@ class RefineryEngine:
         
         self.db.force_commit()
         self.stats['files_indexed'] = count
+        
+        # Empty directory warning
+        if count == 0:
+            self.logger.warning("No video files found in source directory!")
+        
         progress.update(task, completed=100, total=100, 
                        description=f"[green]Phase 1: Indexed {count} new files ✓")
     
@@ -1006,7 +1017,8 @@ class RefineryEngine:
                     else:
                         self.db.update_file(file_id, **result)
                 except Exception as e:
-                    self.logger.debug(f"Phase 3 error: {e}")
+                    self.logger.warning(f"Phase 3 error for file: {e}")
+                    self.stats['processing_errors'] += 1
                 progress.advance(task)
         
         self.db.force_commit()
@@ -1108,7 +1120,6 @@ class RefineryEngine:
             
             # Clear group from memory
             del group
-            gc.collect()
             
             progress.advance(task)
         
@@ -1283,6 +1294,8 @@ Examples:
             engine.db.close()
             sys.exit(0)
         signal.signal(signal.SIGINT, signal_handler)
+        if sys.platform != 'win32':
+            signal.signal(signal.SIGTERM, signal_handler)
         
         return engine.run()
     except KeyboardInterrupt:
