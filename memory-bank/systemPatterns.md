@@ -77,3 +77,10 @@ NEW ─► HASHED ─► METADATA_EXTRACTED ─► PROCESSED
 2. **Graceful degradation** - Corrupt files logged, not crash
 3. **Safe deletion** - Trash bin for visual dupes
 4. **Quality comparison** - Resolution > Bitrate > Size
+
+## v4.1 Robustness Patterns
+1. **Resource cleanup** - `finally` block ensures DB close on all exit paths
+2. **Signal safety** - `threading.Event()` prevents double-handling
+3. **Per-task exception handling** - Individual failures don't crash phases
+4. **Centralized configuration** - All magic numbers in `RefineryConfig`
+5. **SQLite busy handling** - `busy_timeout` pragma for concurrent access

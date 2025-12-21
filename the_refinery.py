@@ -35,6 +35,7 @@ import argparse
 import logging
 import subprocess
 import threading
+import signal
 import gc
 from pathlib import Path
 from dataclasses import dataclass
@@ -116,6 +117,21 @@ class RefineryConfig:
     # Minimum free disk space (1GB)
     MIN_DISK_SPACE: int = 1024 * 1024 * 1024
     
+    # SHA-256 chunk size for reading large files
+    SHA256_CHUNK_SIZE: int = 65536
+    
+    # Batch size for file indexing
+    INDEX_BATCH_SIZE: int = 1000
+    
+    # SQLite cache size (negative = KB)
+    SQLITE_CACHE_SIZE: int = -64000
+    
+    # SQLite busy timeout (ms)
+    SQLITE_BUSY_TIMEOUT: int = 5000
+    
+    # Sentinel value for no pHash match
+    NO_MATCH_DISTANCE: float = 999.0
+    
     # Logging
     LOG_LEVEL: int = logging.INFO
     LOG_FILE: Optional[str] = None
@@ -145,7 +161,6 @@ class RefineryConfig:
 # =============================================================================
 # LOGGING
 # =============================================================================
-import signal
 
 
 def setup_logging(config: RefineryConfig, console: Console) -> logging.Logger:
@@ -258,13 +273,14 @@ class RefineryDB:
             self.logger.error(f"DB init failed: {e}", exc_info=True)
             raise
     
-    def _setup_pragmas(self):
+    def _setup_pragmas(self, config: 'RefineryConfig' = None):
         """Enable WAL mode and optimizations."""
         try:
             cursor = self.conn.cursor()
             cursor.execute("PRAGMA journal_mode=WAL;")
             cursor.execute("PRAGMA synchronous=NORMAL;")
-            cursor.execute("PRAGMA cache_size=-64000;")  # 64MB cache
+            cursor.execute(f"PRAGMA cache_size={config.SQLITE_CACHE_SIZE if config else -64000};")
+            cursor.execute(f"PRAGMA busy_timeout={config.SQLITE_BUSY_TIMEOUT if config else 5000};")
             cursor.execute("PRAGMA temp_store=MEMORY;")
             cursor.execute("PRAGMA auto_vacuum=INCREMENTAL;")
             self.conn.commit()
@@ -935,15 +951,21 @@ class RefineryEngine:
         with ThreadPoolExecutor(max_workers=self.config.MAX_WORKERS) as executor:
             futures = {executor.submit(hash_file, f): f for f in new_files}
             for future in as_completed(futures):
-                file_id, sha256, filename = future.result()
-                progress.update(task, description=f"[yellow]Phase 2: {self._truncate(filename)}")
-                
-                if sha256:
-                    self.db.update_file(file_id, sha256=sha256, status=FileStatus.HASHED.value)
-                else:
+                try:
+                    file_id, sha256, filename = future.result()
+                    progress.update(task, description=f"[yellow]Phase 2: {self._truncate(filename)}")
+                    
+                    if sha256:
+                        self.db.update_file(file_id, sha256=sha256, status=FileStatus.HASHED.value)
+                    else:
+                        f = futures[future]
+                        self.organizer.move_to_quarantine(f.path)
+                        self.db.update_file(file_id, status=FileStatus.BROKEN.value)
+                        self.stats['broken_files'] += 1
+                except Exception as e:
                     f = futures[future]
-                    self.organizer.move_to_quarantine(f.path)
-                    self.db.update_file(file_id, status=FileStatus.BROKEN.value)
+                    self.logger.warning(f"Phase 2 error for {f.filename}: {e}")
+                    self.db.update_file(f.id, status=FileStatus.BROKEN.value)
                     self.stats['broken_files'] += 1
                 progress.advance(task)
         
@@ -1285,18 +1307,28 @@ Examples:
     
     db_path = args.db or str(source_dir / 'refinery.db')
     
+    engine = None
+    shutdown_flag = threading.Event()
+    
+    def signal_handler(sig, frame):
+        """Handle interrupt signal gracefully."""
+        if shutdown_flag.is_set():
+            return  # Prevent double-handling
+        shutdown_flag.set()
+        console.print("\n[bold red]Interrupted! Closing database safely...[/]")
+        if engine and hasattr(engine, 'db'):
+            try:
+                engine.db.close()
+            except Exception:
+                pass
+        sys.exit(0)
+    
+    signal.signal(signal.SIGINT, signal_handler)
+    if sys.platform != 'win32':
+        signal.signal(signal.SIGTERM, signal_handler)
+    
     try:
         engine = RefineryEngine(str(source_dir), db_path, config, console)
-        
-        # Graceful Shutdown
-        def signal_handler(sig, frame):
-            console.print("\n[bold red]Interrupted! Closing database safely...[/]")
-            engine.db.close()
-            sys.exit(0)
-        signal.signal(signal.SIGINT, signal_handler)
-        if sys.platform != 'win32':
-            signal.signal(signal.SIGTERM, signal_handler)
-        
         return engine.run()
     except KeyboardInterrupt:
         console.print("\n\n[yellow]Cancelled. Progress saved.[/]")
@@ -1305,6 +1337,12 @@ Examples:
         logger.error(f"Fatal: {e}", exc_info=True)
         console.print(f"[red]Error: {e}[/]")
         return 1
+    finally:
+        if engine and hasattr(engine, 'db') and not shutdown_flag.is_set():
+            try:
+                engine.db.close()
+            except Exception:
+                pass
 
 
 if __name__ == '__main__':

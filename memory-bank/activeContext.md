@@ -1,17 +1,23 @@
 # THE REFINERY - Active Context
 
 ## Current Focus
-v4.0.0 - Final Industrial-Grade Tool.
+v4.1.0 - Runnability Hardening Release.
 
-## v4.0 Key Features
-- **Memory-Efficient Phase 4:** Iterative duration grouping
-  - Query distinct durations
-  - Fetch per-range (±tolerance)
-  - Process small subsets
-  - `gc.collect()` after each group
-- **Database Indexes:** `idx_status_duration` compound index
-- **Fixed 3-Point pHash:** 15%, 50%, 85% (NO adaptive)
-- **All v3.0 security features retained**
+## v4.1 Key Improvements
+- **Resource Cleanup:** `finally` block ensures `db.close()` always called
+- **Signal Safety:** Race condition fix with `threading.Event()`
+- **Exception Resilience:** Per-future exception handling in Phase 2/3
+- **Configuration:** All magic numbers centralized in `RefineryConfig`
+- **SQLite Robustness:** `busy_timeout` pragma to handle locked DB
+
+## New Config Fields (v4.1)
+| Field | Default | Description |
+|-------|---------|-------------|
+| SHA256_CHUNK_SIZE | 65536 | Bytes per chunk |
+| INDEX_BATCH_SIZE | 1000 | Files per batch insert |
+| SQLITE_CACHE_SIZE | -64000 | Cache size (KB) |
+| SQLITE_BUSY_TIMEOUT | 5000 | Lock wait (ms) |
+| NO_MATCH_DISTANCE | 999.0 | Sentinel value |
 
 ## Usage
 ```bash
@@ -21,14 +27,6 @@ python the_refinery.py --path "D:\Videos"
 # LIVE mode
 python the_refinery.py --path "D:\Videos" --no-dry-run
 ```
-
-## Configuration
-| Field | Default | Description |
-|-------|---------|-------------|
-| PHASH_THRESHOLD | 10 | Avg distance |
-| DURATION_TOLERANCE | 1.0 | Seconds |
-| THUMBNAIL_POINTS | 3 | Fixed points |
-| DRY_RUN | True | Safety mode |
 
 ## Output
 - `__TRASH_BIN__/` - Duplicates
