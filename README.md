@@ -1,4 +1,4 @@
-# THE REFINERY v4.1
+# THE REFINERY
 
 > **Industrial-Grade Video Deduplication & Organization Engine**  
 > *False Positive Hardened. Memory Efficient. Safety First.*
@@ -10,7 +10,7 @@
 ## 🛡️ Core Philosophy
 
 1.  **Safety Above All:** Defaults to `DRY-RUN` mode. Destructive actions are reversible (Trash Bin/Quarantine).
-2.  **Zero False Positives:** v4.1 introduces a strict **Multi-Point pHash Validation** protocol. If *any* single frame (start, middle, end) deviates significantly, the match is rejected. Averages are not enough.
+2.  **Zero False Positives:** introduces a strict **Multi-Point pHash Validation** protocol. If *any* single frame (start, middle, end) deviates significantly, the match is rejected. Averages are not enough.
 3.  **Industrial Scale:** Engineered with SQLite (WAL mode), thread-safe batch commits, and memory-efficient iterative grouping. Capable of processing terabytes of data without exhausting RAM.
 4.  **Quality Preservation:** Automatically retains the highest quality version based on a weighted analysis of Resolution, Bitrate, and File Size.
 
