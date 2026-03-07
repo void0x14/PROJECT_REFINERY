@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-THE REFINERY v4.1 - False Positive Hardened Video Deduplication Tool
-=====================================================================
+THE REFINERY v0.1.0 - Video Deduplication Tool
+==============================================
 A robust, memory-efficient Python script for large-scale video deduplication.
 
 Features:
@@ -12,7 +12,7 @@ Features:
 - Phase 4: Fuzzy Matching (Memory-efficient iterative duration grouping)
 - Phase 5: Organization (Quality-based folder structure)
 
-v4.1 Key Features:
+v0.1.0 Key Features:
 - STRICT pHash comparison: Max distance check prevents false positives
 - Memory-efficient Phase 4 (iterative duration grouping, not full RAM load)
 - Database indexes for query optimization
@@ -21,7 +21,7 @@ v4.1 Key Features:
 - Enhanced logging for match decisions
 
 Author: void0x14
-Version: 4.1.0
+Version: 0.1.0
 """
 
 import os
@@ -687,7 +687,7 @@ class VideoAnalyzer:
         """
         Calculate Hamming distance with STRICT validation.
         
-        v4.1 IMPROVEMENT: Now returns (avg_distance, individual_distances).
+        v0.1.0 NOTE: Returns (avg_distance, individual_distances).
         Caller can check if ANY single distance exceeds threshold*2 to reject false positives.
         
         Returns:
@@ -713,7 +713,7 @@ class VideoAnalyzer:
                 dist = hash1 - hash2
                 distances.append(dist)
                 
-                # v4.1: EARLY REJECTION - If ANY single frame is too different, reject immediately
+                # v0.1.0: Early rejection if any single frame is too different
                 if dist > threshold * 2:
                     return 999.0, distances
             except (ValueError, TypeError):
@@ -1074,7 +1074,7 @@ class RefineryEngine:
         3. Process small subset
         4. Clear memory, move to next
         
-        CRITICAL UPDATE v4.1: Now compares New vs Old files too.
+        v0.1.0 behavior: compares newly analyzed files against previously processed files too.
         """
         # We need to perform fuzzy matching if there are ANY 'METADATA_EXTRACTED' files.
         # But we must compare them against ALL ('METADATA_EXTRACTED' + 'PROCESSED') files.
@@ -1105,7 +1105,7 @@ class RefineryEngine:
             min_dur = duration - tolerance
             max_dur = duration + tolerance
             
-            # v4.1 FIX: Include PROCESSED files in the mix!
+            # v0.1.0: Include PROCESSED files in the mix
             group = self.db.get_files_by_duration_range_multi_status(
                 min_dur, max_dur, 
                 [FileStatus.METADATA_EXTRACTED.value, FileStatus.PROCESSED.value]
@@ -1139,7 +1139,7 @@ class RefineryEngine:
                         if abs(s1 - s2) / max(s1, s2) > self.config.SIZE_TOLERANCE_RATIO:
                             continue
                     
-                    # pHash comparison - v4.1: Now returns (avg, individual_distances)
+                    # pHash comparison returns (avg, individual_distances)
                     avg_dist, individual_dists = VideoAnalyzer.hamming_distance_strict(
                         file1.phash, file2.phash, self.config.PHASH_THRESHOLD
                     )
@@ -1149,7 +1149,7 @@ class RefineryEngine:
                         if file1.status == FileStatus.PROCESSED.value and file2.status == FileStatus.PROCESSED.value:
                             continue
                         
-                        # v4.1: ENHANCED LOGGING - Show exact distances for transparency
+                        # Enhanced logging shows exact distances for transparency
                         self.logger.info(
                             f"Match: {file1.filename} & {file2.filename} | "
                             f"Dists: {individual_dists} | Avg: {avg_dist:.2f}"
@@ -1236,7 +1236,7 @@ class RefineryEngine:
         """Execute all phases."""
         mode = "[bold red]🔴 LIVE MODE[/]" if not self.config.DRY_RUN else "[bold yellow]🔒 DRY-RUN MODE[/]"
         self.console.print(Panel.fit(
-            f"[bold cyan]THE REFINERY v4.1[/]\n[dim]False Positive Hardened[/]\n{mode}",
+            f"[bold cyan]THE REFINERY v0.1.0[/]\n[dim]Video Deduplication Tool[/]\n{mode}",
             border_style="cyan"
         ))
         self.console.print()
@@ -1286,7 +1286,7 @@ def main() -> int:
     console = Console()
     
     parser = argparse.ArgumentParser(
-        description='THE REFINERY v4.1 - False Positive Hardened Video Deduplication',
+        description='THE REFINERY v0.1.0 - Video Deduplication Tool',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog='''
 Examples:

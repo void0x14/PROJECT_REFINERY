@@ -1,37 +1,35 @@
 # THE REFINERY - Product Context
 
 ## Why This Project Exists
-Managing large video collections is tedious. Duplicates waste storage, and manual deduplication is impractical for 1000+ files. THE REFINERY automates this with intelligent multi-phase analysis.
+Large video collections become hard to manage when exact copies, re-encodes, and mixed-quality files accumulate. THE REFINERY exists to automate cleanup without turning the process into a data-loss risk.
 
 ## Problems It Solves
 
 ### 1. Exact Duplicates
-Files with identical content but different names (e.g., `video.mp4` vs `video (1).mp4`).
-**Solution:** SHA-256 hashing to detect byte-for-byte matches.
+Files with identical bytes but different names.
+**Solution:** SHA-256 hashing.
 
 ### 2. Visual Duplicates
-Same video re-encoded at different quality/resolution (different SHA-256 but same visual content).
-**Solution:** Perceptual hashing (pHash) on video thumbnails.
+Same content stored as different encodes or resolutions.
+**Solution:** Perceptual hashing from sampled frames.
 
 ### 3. Quality Selection
-When duplicates found, automatically keep the highest quality version.
-**Solution:** Compare resolution → bitrate → file size.
+When duplicates exist, keep the best version.
+**Solution:** Compare resolution, bitrate, and file size.
 
 ### 4. Organization Chaos
-Mixed resolutions scattered across folders.
-**Solution:** Automatic sorting into quality-based folders.
+Collections are scattered across folders with no consistent structure.
+**Solution:** Move surviving files into quality-based folders.
 
 ## How It Should Work
-
-### User Flow
 1. User runs `python the_refinery.py --path /videos`
-2. Dashboard shows live progress across all phases
-3. Exact duplicates auto-deleted (keeping best filename)
-4. Visual duplicates moved to `__TRASH_BIN__` (safe review)
-5. Remaining files organized by resolution
-6. Summary shows: space reclaimed, duplicates killed
+2. Tool indexes files and analyzes metadata
+3. Exact duplicates are removed safely
+4. Visual duplicates are isolated for review
+5. Remaining files are organized by quality
+6. Summary reports duplicates and recovered space
 
-### Safety First
-- Exact duplicates: Safe to delete (identical content)
-- Visual duplicates: Moved to trash bin (user can verify)
-- Database tracks all operations for potential rollback
+## Safety First
+- Exact duplicates can be removed directly
+- Visual duplicates should prefer reversible handling
+- Database state should make reruns and recovery practical

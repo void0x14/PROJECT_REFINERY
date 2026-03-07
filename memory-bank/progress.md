@@ -1,32 +1,24 @@
 # THE REFINERY - Progress
 
-## Current Status: ✅ Complete (v4.1.1)
+## Current Status
+Public-facing baseline normalized to **v0.1.0**.
 
-## Version History
+## What Works
+- Exact duplicate detection with SHA-256
+- Visual duplicate analysis with pHash
+- Quality-based organization
+- Dry-run and live modes
+- SQLite-backed resumable workflow
 
-### v4.1.1 (Current) - False Positive Hardening
-- ✅ `hamming_distance_strict` artık hem ortalama hem de maksimum mesafeyi kontrol ediyor
-- ✅ Tek bir karenin `threshold * 2`'yi aşması durumunda eşleşme reddediliyor
-- ✅ Phase 4'te eşleşme loglama eklendi: `Match: FileA & FileB | Dists: [2, 5, 20] | Avg: 9.0`
-- ✅ Fonksiyon artık `Tuple[float, List[int]]` döndürüyor
+## What Changed Recently
+- Version labels were reset to `0.1.0` in current working tree text
+- `memory-bank` files were restored locally to match tracked repo content
+- Existing git history was preserved
 
-### v4.1.0 - Runnability Hardening
-- ✅ `finally` block in `main()` for guaranteed `db.close()`
-- ✅ Signal handler race condition fix
-- ✅ Magic numbers moved to `RefineryConfig`
-- ✅ SQLite `busy_timeout` pragma added
+## Known Issues
+- Historical commits still contain noisy artifacts from earlier workflow mistakes
+- Local logs are ignored but may still exist on disk outside git tracking
 
-### v4.0.0 - Final Industrial
-- ✅ Memory-efficient Phase 4 (iterative duration grouping)
-- ✅ Fixed 3-point pHash (NO adaptive)
-
-### v3.0.0 - Thread-Safe Release
-- ✅ Thread Lock, context managers, RichHandler
-
-## What's Left
-- [ ] User testing with large directory
-
-## Session Log
-### 2024-12-21
-- v4.1.0 → v4.1.1 False Positive Hardening complete
-- pHash: Average-only → Average + Max Distance check
+## Next Steps
+- Decide whether public release notes should explicitly explain the preserved messy history
+- If needed, tighten README wording so the public repo matches the new baseline positioning

@@ -1,36 +1,24 @@
 # THE REFINERY - Active Context
 
 ## Current Focus
-v4.1.1 - False Positive Hardening Release.
+Public-facing cleanup and version reset to **v0.1.0**.
 
-## v4.1.1 Key Improvements
-- **Strict pHash:** Maksimum mesafe kontrolü eklendi (threshold * 2 aşılırsa eşleşme reddedilir)
-- **Enhanced Logging:** Eşleşme kararları artık loglara kaydediliyor
-- **Transparent Decisions:** Bireysel kare mesafeleri kullanıcıya gösteriliyor
-
-## pHash Comparison Logic (v4.1.1)
-```python
-# Eski (v4.1.0): Sadece ortalama kontrolü
-if average_distance < threshold:
-    match = True
-
-# Yeni (v4.1.1): Ortalama + Maksimum kontrolü
-if ANY_single_distance > threshold * 2:
-    match = False  # EARLY REJECTION
-elif average_distance < threshold:
-    match = True
-```
+## Current Position
+- The codebase still contains later hardening work and operational improvements
+- Public presentation is being normalized to an early-semver baseline
+- Repository history is intentionally preserved rather than rewritten
 
 ## Usage
 ```bash
-# Dry-run (safe, default)
 python the_refinery.py --path "D:\Videos"
-
-# LIVE mode
 python the_refinery.py --path "D:\Videos" --no-dry-run
 ```
 
 ## Output Folders
-- `__TRASH_BIN__/` - Görsel eşleşmeler (geri alınabilir)
-- `__QUARANTINE__/` - Bozuk dosyalar
-- `Organized/` - Çözünürlüğe göre sıralı
+- `__TRASH_BIN__/` - Visual matches kept for review
+- `__QUARANTINE__/` - Broken files
+- `Organized/` - Resolution-based output
+
+## Notes
+- Local `memory-bank` files had been deleted from the working tree even though they still existed in git history
+- They were restored to keep current documentation aligned with the repo state
