@@ -1,0 +1,4 @@
+interface:
+  display_name: "Brainstorm"
+  short_description: "Explore options and compare tradeoffs"
+  default_prompt: "Use $brainstorm to compare approaches, surface tradeoffs, and recommend a direction."

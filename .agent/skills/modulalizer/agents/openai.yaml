@@ -1,0 +1,4 @@
+interface:
+  display_name: "Modulalizer"
+  short_description: "Plan phased modularization without generic folder shuffling"
+  default_prompt: "Use $modulalizer to compare modularization approaches, define clear module boundaries, and produce a phased migration plan with verification and rollback guidance."

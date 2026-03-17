@@ -22,3 +22,10 @@ python the_refinery.py --path "D:\Videos" --no-dry-run
 ## Notes
 - Local `memory-bank` files had been deleted from the working tree even though they still existed in git history
 - They were restored to keep current documentation aligned with the repo state
+- Local agent scaffolding now exists under `.agent/`
+- `/brainstorm` workflow and `.agent/skills/brainstorm/` were added for structured ideation and requirement clarification
+- `/modulalizer` workflow and `modulalizer` skill were added locally (`.agent/`) and globally (`~/.codex/`) for codebase context mapping and phased maintainability planning.
+- Local skill scaffolding now separates diagnosis from planning:
+  - `/diagnose-codebase` inspects architecture, coupling, and stable seams
+  - `/modulalizer` uses lightweight diagnosis plus option comparison to produce phased modularization plans
+- Codex skill discovery currently expects repo-local skills under `.agents/skills`; a repo-root `.agents -> .agent` symlink was added so the existing local scaffolding remains usable without moving files.

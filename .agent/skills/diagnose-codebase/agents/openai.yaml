@@ -1,0 +1,4 @@
+interface:
+  display_name: "Diagnose Codebase"
+  short_description: "Inspect architecture, coupling, and refactor seams"
+  default_prompt: "Use $diagnose-codebase to inspect the current codebase, surface maintainability hotspots, and identify the safest seams for refactoring."

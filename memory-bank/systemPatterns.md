@@ -1,36 +1,24 @@
 # THE REFINERY - System Patterns
 
 ## Architecture Overview
+The project is transitioning from a **monolithic script** (`the_refinery.py`) to a **Hexagonal Architecture (Ports and Adapters)**. This structure separates core business logic (Domain) from external systems (Infrastructure).
 
-```
-RefineryDB
-  - Tracks files and processing state in SQLite
+### Components & Responsibilities
+- **RefineryDB**: Tracks files and processing state in SQLite.
+- **VideoAnalyzer**: Computes SHA-256, extracts metadata (FFmpeg), and builds pHash signatures.
+- **OrganizationManager**: Moves duplicates to review areas and organizes files by quality.
+- **RefineryEngine**: Orchestrates phases, updates the terminal UI, and coordinates logging.
 
-VideoAnalyzer
-  - Computes SHA-256
-  - Extracts metadata with FFmpeg
-  - Builds pHash signatures from sampled frames
+### Layers (Hexagonal)
+1. **Domain (Core)**: Pure logic for video deduplication phases. Zero external dependencies.
+2. **Ports (Interfaces)**: Definitions for how the domain interacts with the outside world.
+3. **Adapters (Infrastructure)**: Concrete implementations (SQLite, FFmpeg, Filesystem).
+4. **Entrypoints**: CLI layer that initializes adapters and triggers services.
 
-OrganizationManager
-  - Moves duplicates to review areas
-  - Organizes surviving files by quality
-
-RefineryEngine
-  - Orchestrates phases
-  - Updates the terminal UI
-  - Coordinates progress and logging
-```
-
-## Processing Pipeline
-1. Index files into SQLite
-2. Hash files and remove exact duplicates
-3. Extract metadata and perceptual hashes
-4. Compare near-duration groups for visual duplicates
-5. Organize the final set by quality
-
-## Key Patterns
-1. **Resume-able operations** through status flags
-2. **Graceful degradation** for broken files and task failures
-3. **Safety-first organization** for non-exact matches
-4. **Quality comparison** based on resolution, bitrate, and size
-5. **Iterative matching** to avoid loading the full candidate set into memory
+### Core Patterns
+1. **Inside-Out Dependency**: All dependencies point towards the Domain.
+2. **Port-Adapter Separation**: Infrastructure details are encapsulated within adapters.
+3. **Phase-Based Processing**: Logic structured into 5 distinct phases (0-4).
+4. **Resume-able operations** through status flags.
+5. **Graceful degradation** for broken files and task failures.
+6. **Iterative matching** to avoid excessive memory usage.
