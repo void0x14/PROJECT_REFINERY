@@ -1,13 +1,17 @@
 # THE REFINERY - System Patterns
 
 ## Architecture Overview
-The project is transitioning from a **monolithic script** (`the_refinery.py`) to a **Hexagonal Architecture (Ports and Adapters)**. This structure separates core business logic (Domain) from external systems (Infrastructure).
+The project has successfully transitioned from a **monolithic script** (`the_refinery.py`) to a **Hexagonal Architecture (Ports and Adapters)**. This structure strictly separates pure core business logic (Domain) from external systems (Infrastructure).
 
 ### Components & Responsibilities
-- **RefineryDB**: Tracks files and processing state in SQLite.
-- **VideoAnalyzer**: Computes SHA-256, extracts metadata (FFmpeg), and builds pHash signatures.
-- **OrganizationManager**: Moves duplicates to review areas and organizes files by quality.
-- **RefineryEngine**: Orchestrates phases, updates the terminal UI, and coordinates logging.
+- **Domain Models (`src/domain/model.py`)**: Pure dataclasses/enums containing configuration, file statuses, and basic entity structures without external knowledge.
+- **Domain Ports (`src/domain/ports.py`)**: Abstract base interfaces defining expected actions for Repositories, FileSystems, and Analyzers.
+- **Application Service (`src/domain/service.py`)**: `RefineryService` orchestrates the extraction phases and yields independent events decoupled from UI.
+- **Infrastructure Adapters (`src/infrastructure/`)**:
+  - `SqliteVideoRepository`: Concrete DB implementation.
+  - `SystemVideoAnalyzer`: Computes hashes and spawns FFmpeg.
+  - `NativeFileManager`: Deals directly with OS `shutil` and file paths.
+- **Entrypoints (`src/entrypoints/cli.py`)**: CLI layer that wire-ups components (Dependency Injection), initializes adapters & configs, and acts as the presentation layer (Rich Output).
 
 ### Layers (Hexagonal)
 1. **Domain (Core)**: Pure logic for video deduplication phases. Zero external dependencies.

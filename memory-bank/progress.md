@@ -2,9 +2,10 @@
 
 ## Architecture Modernization: Hexagonal Refactor
 - [x] Research and Planning
-- [ ] Phase 1: Domain Core Extraction
-- [ ] Phase 2: Infrastructure Adapters Implementation
-- [ ] Phase 3: Service Orchestration & Entrypoint Refactor
+- [x] Phase 1: Domain Core Extraction
+- [x] Phase 2: Infrastructure Adapters Implementation
+- [x] Phase 3: Service Orchestration & Entrypoint Refactor
+- [x] Phase 4: Verification & Clean-up
 
 ## Current Status
 Public-facing baseline normalized to **v0.1.0**.

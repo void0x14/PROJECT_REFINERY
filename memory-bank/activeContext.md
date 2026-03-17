@@ -1,17 +1,19 @@
 # THE REFINERY - Active Context
 
 ## Current Focus
+Hexagonal Architecture Refactoring complete. The monolithic script `the_refinery.py` was eliminated in favor of clean Domain interfaces, Application Services, and external infrastructure adapters inside `src/`.
 Public-facing cleanup and version reset to **v0.1.0**.
 
 ## Current Position
-- The codebase still contains later hardening work and operational improvements
+- The codebase uses Hexagonal Architecture via Ports & Adapters.
+- The monolithic script has been archived.
 - Public presentation is being normalized to an early-semver baseline
 - Repository history is intentionally preserved rather than rewritten
 
 ## Usage
 ```bash
-python the_refinery.py --path "D:\Videos"
-python the_refinery.py --path "D:\Videos" --no-dry-run
+python -m src.entrypoints.cli --path "D:\Videos"
+python -m src.entrypoints.cli --path "D:\Videos" --no-dry-run
 ```
 
 ## Output Folders
