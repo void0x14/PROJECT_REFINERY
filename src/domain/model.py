@@ -1,10 +1,8 @@
-import os
-import logging
 from enum import Enum
 from dataclasses import dataclass
 from typing import Optional, Tuple, Set
 
-# Allowed video extensions
+# Allowed video extensions (Domain knowledge of what constitutes a video)
 VIDEO_EXTENSIONS: Set[str] = {'.mp4', '.mkv', '.avi', '.mov', '.wmv', '.flv', '.webm', '.m4v', '.mpeg', '.mpg', '.3gp'}
 
 
@@ -27,7 +25,11 @@ class ConfigValidationError(Exception):
 
 @dataclass
 class RefineryConfig:
-    """Centralized configuration for The Refinery with validation."""
+    """
+    Centralized configuration for The Refinery.
+    This is a pure data class. Dynamic values (like os.cpu_count()) 
+    should be injected by the configuration adapter/loader.
+    """
     # Resolution thresholds
     RES_1080P: int = 1080
     RES_720P: int = 720
@@ -39,11 +41,11 @@ class RefineryConfig:
     # Duration tolerance (seconds)
     DURATION_TOLERANCE: float = 1.0
     
-    # FIXED 3-point thumbnail system (NO adaptive)
+    # FIXED 3-point thumbnail system
     THUMBNAIL_POINTS: Tuple[float, ...] = (0.15, 0.50, 0.85)
     
-    # Workers (0 = auto)
-    MAX_WORKERS: int = 0
+    # Workers (0 = auto; adapter should populate this)
+    MAX_WORKERS: int = 4
     
     # FFmpeg timeout
     FFMPEG_TIMEOUT: int = 30
@@ -73,17 +75,14 @@ class RefineryConfig:
     NO_MATCH_DISTANCE: float = 999.0
     
     # Logging
-    LOG_LEVEL: int = logging.INFO
+    LOG_LEVEL: int = 20 # logging.INFO
     LOG_FILE: Optional[str] = None
     
     # Safety - DRY RUN DEFAULT ON
     DRY_RUN: bool = True
     
-    def __post_init__(self):
-        """Validate configuration parameters after instantiation."""
-        if self.MAX_WORKERS <= 0:
-            self.MAX_WORKERS = os.cpu_count() or 4
-        
+    def validate(self):
+        """Pure domain logic validation without side effects."""
         if self.PHASH_THRESHOLD <= 0:
             raise ConfigValidationError("PHASH_THRESHOLD must be > 0")
         if self.DURATION_TOLERANCE < 0:
