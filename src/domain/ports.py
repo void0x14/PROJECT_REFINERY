@@ -1,7 +1,7 @@
 import abc
-from typing import Optional, List, Tuple, Dict, Any
+from typing import Any, Dict, List, Optional, Tuple
 
-from src.domain.model import VideoFile, FileStatus
+from src.domain.model import FileStatus, VideoFile
 
 
 class VideoRepository(abc.ABC):
@@ -9,7 +9,7 @@ class VideoRepository(abc.ABC):
     Primary Port for data persistence.
     Abstracts away database specifics (like SQLite).
     """
-    
+
     @abc.abstractmethod
     def add(self, path: str) -> Optional[int]:
         pass
@@ -64,7 +64,7 @@ class VideoAnalyzerPort(abc.ABC):
     Port for computing cryptographic hashes and extracting media metadata.
     Abstracts away FFmpeg, ffmpeg-python, hashlib, ImageHash, etc.
     """
-    
+
     @abc.abstractmethod
     def generate_sha256(self, path: str) -> Optional[str]:
         pass
@@ -80,7 +80,7 @@ class VideoAnalyzerPort(abc.ABC):
 
     @abc.abstractmethod
     def calculate_distance(self, phash1: str, phash2: str) -> Tuple[float, List[int]]:
-        """Returns (Average distance, [individual distances...])"""
+        """Returns (average distance, [individual distances...])."""
         pass
 
 
@@ -94,7 +94,12 @@ class FileSystemPort(abc.ABC):
     def check_disk_space(self, path: str, min_required: int) -> Tuple[bool, int]:
         """Returns True if there is enough space, plus free bytes."""
         pass
-    
+
+    @abc.abstractmethod
+    def path_exists(self, path: str) -> bool:
+        """Returns True when the path currently exists on disk."""
+        pass
+
     @abc.abstractmethod
     def list_video_files(self, directory: str, extensions: set[str]) -> List[str]:
         """Walks directory, ignores trash/quarantine, returns valid paths."""
